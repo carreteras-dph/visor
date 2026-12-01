@@ -47,6 +47,37 @@ Si la fuente está instalada en el equipo, se usa sin el archivo. Si no, se ve A
 - **(i) Consultar WMS**: con el botón activo, al pulsar el mapa se consulta qué hay en ese punto en los WMS encendidos (GetFeatureInfo).
 - En **Capas → Servicios WMS**, el botón (i) de cada servicio muestra organismo, capa, URL, leyenda y enlace a GetCapabilities.
 
+## Herramientas (botón del maletín, o desde la ficha de una carretera)
+
+- **Serie de planos**: planta a escala (1:500 a 1:25.000) de toda una carretera o de un tramo de PK, en A4, A3, A2 o A1 apaisado.
+  - Orientación **"Norte arriba"** o **"Según la carretera"**. En el segundo caso cada hoja se gira según la dirección del tramo, de modo que caben más metros por hoja y salen menos hojas. Por ejemplo, HU-3110 a 1:2000 en A3 sale en 12 hojas, frente a 25 con norte arriba.
+  - Fondo: ortofoto PNOA, mapa base IGN, MTN o sin fondo (WMS del IGN en ETRS89 UTM 29N).
+  - Opciones: solape entre hojas, PK cada 100 m, contexto (otras carreteras, caminos, núcleos y términos) y hoja índice.
+  - **Perfil longitudinal en cada hoja**: la parte baja de la hoja lleva la banda del perfil, con su guitarra de PK y cotas, y las pendientes.
+  - Se imprime con el diálogo del navegador. Elige **"Guardar como PDF"**, márgenes **"Ninguno"** y **"Gráficos de fondo"** activado.
+- **Perfil longitudinal**:
+  - Cotas del terreno a lo largo del eje, con cota máxima y mínima, subida y bajada, pendiente máxima y los tramos que superan la pendiente indicada.
+  - Al pasar el ratón por el gráfico se marca el punto en el mapa.
+  - Exporta a CSV con PK, cota y X/Y UTM. Con "A los planos" se pasa a la serie de planos con el perfil incluido.
+  - El terreno es **orientativo**: teselas Terrarium (SRTM/EU-DEM, gratuitas). Para un proyecto hay que usar el MDT05 o MDT02 del IGN (constante `TERRAIN_SRC` en `tools.js`).
+- **Mediciones**:
+  - Entre dos PK (escritos o elegidos en el mapa), calcula la longitud, la superficie y la anchura media a partir del inventario de anchura. También se puede usar una anchura fija.
+  - Muestra el reparto del inventario del tramo.
+  - El catálogo de partidas se puede editar: activar o desactivar partidas, cambiar precios, espesores y dotaciones. El catálogo se guarda en ese navegador.
+  - Calcula el PEM, GG + BI y el IVA.
+  - Exporta a **BC3 (FIEBDC-3, abre en Presto/Arquímedes)** y a CSV, o se imprime. **Los precios son de ejemplo**: hay que poner los del cuadro de precios de la Diputación (`BASE_CAT` en `tools.js`).
+- **Autorizaciones**:
+  - Se sitúa un punto o se dibuja la actuación o la parcela. La herramienta da la carretera, el PK y el margen, y las distancias al eje, a la arista de la calzada y a la arista de la explanación (estimada con la anchura del inventario más un margen editable).
+  - Indica en qué zona cae, según la Ley 8/2001 de Carreteras de Andalucía:
+    - dominio público adyacente: 3 m;
+    - servidumbre legal: 8 m;
+    - afección: 25 m, desde la arista de la explanación;
+    - no edificación: 25 m, desde la arista de la calzada.
+  - Las bandas se dibujan en el mapa.
+  - Genera un **informe A4** con la ortofoto a 1:1000 y las zonas. Las distancias se pueden editar: **compruébalas con el servicio jurídico**.
+
+El editor de capas (modo administrador) queda para una versión posterior: no está incluido en esta.
+
 ## Revisar
 
 - Significado de los códigos de pavimento `A` y `R` (en `app.js`, constante `CLS.pav`). He puesto "Aglomerado" y "Riego".

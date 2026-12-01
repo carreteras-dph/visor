@@ -144,9 +144,9 @@ const CLS = {
     { v: '500-1000', c: '#fee08b', l: '500 – 1.000' }, { v: '1000-2000', c: '#fdae61', l: '1.000 – 2.000' },
     { v: '2000-5000', c: '#f46d43', l: '2.000 – 5.000' }, { v: '5000-10000', c: '#a50026', l: '5.000 – 10.000' }] },
   cat: { key: 'cat', title: 'Categoría de tráfico pesado', items: [
-    { v: 'T2', c: '#a50026', l: 'T2', d: 'IMDp 200 – 799' }, { v: 'T31', c: '#f46d43', l: 'T31', d: 'IMDp 100 – 199' },
-    { v: 'T32', c: '#fdae61', l: 'T32', d: 'IMDp 50 – 99' }, { v: 'T41', c: '#74add1', l: 'T41', d: 'IMDp 25 – 49' },
-    { v: 'T42', c: '#313695', l: 'T42', d: 'IMDp < 25' }] }
+    { v: 'T2', c: '#a50026', l: 'T2', d: 'IMDp carril proyecto 200 – 799' }, { v: 'T31', c: '#f46d43', l: 'T31', d: 'IMDp carril proyecto 100 – 199' },
+    { v: 'T32', c: '#fdae61', l: 'T32', d: 'IMDp carril proyecto 50 – 99' }, { v: 'T41', c: '#74add1', l: 'T41', d: 'IMDp carril proyecto 25 – 49' },
+    { v: 'T42', c: '#313695', l: 'T42', d: 'IMDp carril proyecto < 25' }] }
 };
 const clsItem = (cls, v) => CLS[cls].items.find(i => i.v === v);
 const clsColor = (cls, v) => (clsItem(cls, v) || { c: '#868e96' }).c;
@@ -299,6 +299,8 @@ const baseW = z => Math.max(1.3, Math.min(10, 1.2 + (z - 8) * 0.9));
 const casePad = z => z >= 13 ? 3 : z >= 10 ? 2.4 : 1.8;
 
 let measuring = false;
+/** Enganche para el editor (editor.js): si está activo, recibe los clics. */
+const EDIT = { active: false, click: null, mapClick: null };
 let buildPromise = null;
 const LINES = new Set();
 
@@ -364,8 +366,7 @@ async function buildBase() {
   L_.caminos = lineGroup(cam, { pane: 'p-cam',
     w: (f, z) => baseW(z) * 0.75, color: () => (themed() ? '#a9cdf3' : '#4a9bea'), casing: () => (themed() ? '#7f9fbf' : '#0d4a8f'),
     click: (f, ll) => showCamino(f, ll) });
-  L_.dph = lineGroup(car, { pane: 'p-dph',
-    w: (f, z) => baseW(z), color: dphColor, casing: dphCasing, click: (f, ll) => roadClick(f, ll) });
+  L_.dph = makeDph(car);
   L_.inter = lineGroup(inter, { pane: 'p-inter',
     w: (f, z) => baseW(z) * 0.65, color: () => '#ffcc1a', casing: () => '#6b5200', click: (f, ll) => showInter(f, ll) });
   L_.provincia = L.geoJSON(prov, { renderer: RC, interactive: false,
@@ -391,6 +392,22 @@ async function buildPolys(id) {
   return L_[id];
 }
 
+function makeDph(car) {
+  return lineGroup(car, { pane: 'p-dph', w: (f, z) => baseW(z), color: dphColor, casing: dphCasing, click: (f, ll) => roadClick(f, ll) });
+}
+/** Vuelve a dibujar las capas tras una edición de datos. */
+async function refreshData(names) {
+  if (names.includes('carreteras')) {
+    if (L_.dph) map.removeLayer(L_.dph);
+    L_.dph = makeDph(DATA.carreteras); map.addLayer(L_.dph); IDX = null;
+  }
+  const st = STYLE[S.style];
+  if (st.data && names.includes(st.data)) await buildTheme();
+  if (names.includes('limitaciones') && DATA.limitaciones) DATA.limitaciones.features.forEach(f => delete f._mid);
+  hiLayer.clearLayers();
+  renderLegend(); refreshDecor(); reorder();
+}
+
 /* ---------- estilo temático ---------- */
 async function buildTheme() {
   themeLayers.clearLayers();
@@ -400,7 +417,7 @@ async function buildTheme() {
   if (st.id !== S.style) return;
   if (st.id === 'limitaciones') {
     themeLayers.addLayer(lineGroup(geo, { pane: 'p-lim', w: (f, z) => baseW(z) * 1.5 + 2, color: () => '#e03131', casing: () => '#7a0b0b',
-      click: (f, ll) => showRoad(f.properties.mat, ll, f, f) }));
+      click: (f, ll) => { if (EDIT.active && EDIT.click) return EDIT.click('limitaciones', f, ll); showRoad(f.properties.mat, ll, f, f); } }));
     return;
   }
   const cls = CLS[st.cls];
@@ -411,6 +428,10 @@ async function buildTheme() {
 }
 /** Clic en una carretera provincial: ficha y, si Street View está abierto, lo lleva a ese punto. */
 function roadClick(f, ll) {
+  if (EDIT.active && EDIT.click) {
+    const kind = DATA.carreteras && DATA.carreteras.features.includes(f) ? 'carreteras' : STYLE[S.style].data;
+    return EDIT.click(kind, f, ll);
+  }
   showRoad(f.properties.mat, ll, f);
   if (SV.isOpen()) { const r = pkOnSegment(f, ll); if (r.pk != null) SV.openRoad(f.properties.mat, r.pk, true); }
 }
@@ -556,7 +577,7 @@ function placeAforos() {
   DATA.aforos.features.forEach(f => {
     const [lng, lat] = f.geometry.coordinates; if (!b.contains([lat, lng])) return;
     const m = L.circleMarker([lat, lng], { renderer: r, radius: z >= 12 ? 7 : 5, color: '#fff', weight: 2, fillColor: aforoColor(f.properties), fillOpacity: 1, bubblingMouseEvents: false })
-      .on('click', e => (measuring ? addMeasure(e.latlng) : showAforo(f)));
+      .on('click', e => (measuring ? addMeasure(e.latlng) : EDIT.active && EDIT.click ? EDIT.click('aforos', f, e.latlng) : showAforo(f)));
     m.addTo(afLayer);
     if (z >= 12 && f.properties.imd != null) L.marker([lat, lng], { pane: 'p-labels', interactive: false,
       icon: L.divIcon({ className: 'lbl-ico', html: `<span class="af-l">${esc(fmtN(f.properties.imd))}</span>`, iconSize: [0, 0] }) }).addTo(afLayer);
@@ -829,7 +850,12 @@ async function showRoad(mat, ll, feat, limFeat, pkFix) {
     <div class="sec"><h4>Limitaciones en la ${esc(mat)}</h4><div id="lims"><span class="spin"></span></div></div>
     <div class="sec"><h4>Estaciones de aforo</h4><div id="afs"><span class="spin"></span></div></div>
     ${coordsSec(at)}
-    <div class="actions"><button class="btn primary" data-fit="${esc(mat)}">${ICON.fit}Ver carretera completa</button>${extLinks(at, pk != null ? { mat, pk } : null)}</div>`);
+    <div class="actions"><button class="btn primary" data-fit="${esc(mat)}">${ICON.fit}Ver carretera completa</button>${extLinks(at, pk != null ? { mat, pk } : null)}</div>
+    <div class="sec"><h4>Herramientas</h4><div class="actions" style="margin-top:4px">
+      <button class="btn" data-tool="planos" data-mat="${esc(mat)}">Serie de planos</button>
+      <button class="btn" data-tool="perfil" data-mat="${esc(mat)}">Perfil longitudinal</button>
+      <button class="btn" data-tool="medicion" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Medición</button>
+      <button class="btn" data-tool="autorizacion" data-lat="${at.lat}" data-lng="${at.lng}">Autorización aquí</button></div></div>`);
   const [pav, anc, tra, lim, afo] = await Promise.all(['pavimento', 'anchura', 'trafico', 'limitaciones', 'aforos'].map(n => load(n).catch(() => null)));
   if (!document.getElementById('here')) return;
   const sp = segAt(pav, mat, pk), sa = segAt(anc, mat, pk), stf = segAt(tra, mat, pk);
@@ -928,6 +954,7 @@ function showPoint(ll) {
 }
 map.on('click', e => {
   if (measuring) return addMeasure(e.latlng);
+  if (EDIT.active) return EDIT.mapClick && EDIT.mapClick(e.latlng);
   if (wmsQuery) return queryWms(e.latlng);
   if (SV.isOpen()) return SV.openAt(e.latlng);
   if (S.coords) return showPoint(e.latlng);
@@ -1307,6 +1334,11 @@ function readHash() {
   return null;
 }
 addEventListener('hashchange', () => { const h = readHash(); if (h) { map.setView(h.ll, h.z); if (h.style && h.style !== S.style) applyStyle(h.style, { silent: true }); } });
+
+/* ---------- API para el editor ---------- */
+window.DPH = { $, esc, fmtPK, fmtN, fmtLen, toast, busy, DATA, load, map, S, CLS, STYLE, EDIT, L_, RC, UTM, NET, fitFeatures, closeLayers,
+  openPanel, closePanel, highlight, pin, refreshData, applyStyle, setOverlay, geomLength, projectOn, pointAt, pkOnSegment,
+  partsOf, haversine, isMobile, reorder, ready: () => buildPromise };
 
 /* ================================================================
    Arranque

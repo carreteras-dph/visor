@@ -45,6 +45,7 @@
     <button class="fab" id="b-locate" aria-label="Mi ubicación" title="Mi ubicación"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
     <button class="fab" id="b-coords" aria-label="Mostrar coordenadas al pulsar el mapa" title="Coordenadas al pulsar el mapa" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 4v16h16"/><path d="M8 16l4-5 3 3 5-7"/><text x="13" y="9" font-size="0"></text></svg><span class="fab-t">XY</span></button>
     <button class="fab" id="b-wmsq" aria-label="Consultar servicios WMS en un punto" title="Consultar WMS (GetFeatureInfo)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg></button>
+    <button class="fab" id="b-tools" aria-label="Herramientas" title="Herramientas: planos, perfil, mediciones, autorizaciones"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg></button>
     <button class="fab" id="b-measure" aria-label="Medir distancias" title="Medir distancias"><svg viewBox="0 0 24 24"><path d="M3 17 17 3l4 4L7 21z"/><path d="m7 13 2 2M10 10l2 2M13 7l2 2"/></svg></button>
     <button class="fab" id="b-home" aria-label="Ver toda la provincia" title="Ver toda la provincia"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
   </div>
@@ -96,6 +97,10 @@
     <p class="sv-note">La flecha del mapa sigue a estos botones. Si giras arrastrando dentro de la imagen, la flecha no se entera. Con la ventana abierta, pulsa el mapa o una carretera para llevar la vista allí.</p>
   </section>
 
+  <section id="prof" hidden aria-label="Perfil longitudinal"></section>
+  <div id="pick-bar" hidden><span id="pick-msg"></span><button id="pick-cancel">Cancelar</button></div>
+  <div id="print-root" aria-hidden="true"></div>
+
   <div id="measure-bar" hidden>
     <span id="measure-out">Toca el mapa para medir</span>
     <button id="m-undo">Deshacer</button>
@@ -108,5 +113,6 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="app.js"></script>
+  <script src="tools.js"></script>
 </body>
 </html>

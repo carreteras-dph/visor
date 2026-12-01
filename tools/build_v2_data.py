@@ -14,6 +14,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, 'data')
 DST = os.path.join(ROOT, 'v2', 'data')
 os.makedirs(DST, exist_ok=True)
+if os.path.exists(os.path.join(DST, 'EDITADO.txt')) and '--force' not in sys.argv:
+    sys.exit('Los datos de v2/data se han editado desde el visor web (existe EDITADO.txt).\n'
+             'Regenerarlos desde QGIS borraría esas ediciones. Si de verdad quieres hacerlo: '
+             'python3 tools/build_v2_data.py --force')
 
 def load(name):
     raw = open(os.path.join(SRC, name + '.js'), 'rb').read().decode('utf-8', 'replace')
