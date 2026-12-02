@@ -1,4 +1,4 @@
-/* Herramientas del visor: serie de planos, perfil longitudinal, mediciones y autorizaciones.
+/* Herramientas del visor: serie de planos, perfil longitudinal y mediciones.
  * Todo se calcula en el navegador a partir de los ejes (referenciación lineal por PK).
  * - Coordenadas de trabajo: ETRS89 UTM 29N (metros) → escala real en los planos.
  * - Terreno: teselas de elevación "Terrarium" (AWS Open Data, SRTM/EU-DEM, gratuitas y con CORS).
@@ -35,7 +35,7 @@ const DEG = Math.PI / 180;
 /* ================================================================
    Referenciación lineal sobre los ejes
    ================================================================ */
-const frameLayer = L.layerGroup().addTo(map), medLayer = L.layerGroup().addTo(map), bandLayer = L.layerGroup().addTo(map), shapeLayer = L.layerGroup().addTo(map);
+const frameLayer = L.layerGroup().addTo(map), medLayer = L.layerGroup().addTo(map);
 const segs = mat => (DATA.carreteras ? DATA.carreteras.features : []).filter(f => f.properties.mat === mat).sort((a, b) => a.properties.ini - b.properties.ini);
 const mats = () => [...new Set(DATA.carreteras.features.map(f => f.properties.mat))].sort();
 const roadEnd = mat => Math.max(...segs(mat).map(f => f.properties.fin));
@@ -120,7 +120,6 @@ const matOptions = sel => mats().map(m => `<option value="${esc(m)}" ${m === sel
 function clearTools(keep) {
   if (keep !== 'planos') frameLayer.clearLayers();
   if (keep !== 'med') medLayer.clearLayers();
-  if (keep !== 'auth') { bandLayer.clearLayers(); shapeLayer.clearLayers(); }
   if (pickCb) pickEnd();
 }
 /* ================================================================
@@ -791,152 +790,6 @@ function printMedicion(r) {
 }
 
 /* ================================================================
-   4. Autorizaciones (zonas de protección, Ley 8/2001 de Carreteras de Andalucía)
-   ================================================================ */
-const ZDEF = { dp: 3, serv: 8, afec: 25, noed: 25, extra: 1.5 };
-const Z = Object.assign({ ...ZDEF }, LS.get('dph-zonas', {}));
-const ZONES = () => [
-  { k: 'noed', l: 'Zona de no edificación', w: Z.noed, ref: 'calzada', c: '#f59f00' },
-  { k: 'afec', l: 'Zona de afección', w: Z.afec, ref: 'expl', c: '#ffa8a8' },
-  { k: 'serv', l: 'Zona de servidumbre legal', w: Z.serv, ref: 'expl', c: '#fa5252' },
-  { k: 'dp', l: 'Zona de dominio público adyacente', w: Z.dp, ref: 'expl', c: '#c92a2a' }];
-
-let authState = null;
-function halfWidth(mat, pk) { const s = segAt('anchura', mat, pk); return (WIDTHS[s ? s.properties.v : 'sin dato'] ?? 6) / 2; }
-function drawBands(mat, pkc) {
-  bandLayer.clearLayers();
-  const end = roadEnd(mat), a = Math.max(0, pkc - 1500), b = Math.min(end, pkc + 1500), hw = halfWidth(mat, pkc);
-  const parts = axisParts(mat, a, b), lat = (axisPoint(mat, pkc) || map.getCenter()).lat;
-  const mpp = () => 156543.03 * Math.cos(lat * DEG) / 2 ** map.getZoom();
-  const items = [];
-  // de fuera a dentro; no edificación se mide desde la calzada, el resto desde la explanación
-  for (const zz of ZONES()) {
-    const off = (zz.ref === 'calzada' ? hw : hw + Z.extra) + zz.w;
-    parts.forEach(p => items.push([L.polyline(p.coords.map(c => [c[1], c[0]]), { color: zz.c, opacity: zz.k === 'noed' ? 0.25 : 0.38, lineCap: 'butt', lineJoin: 'round', interactive: false }), off, zz.k === 'noed']));
-  }
-  parts.forEach(p => items.push([L.polyline(p.coords.map(c => [c[1], c[0]]), { color: '#495057', opacity: 0.55, lineCap: 'butt', interactive: false }), hw + Z.extra, false]));
-  const style = () => items.forEach(([l, off, dash]) => l.setStyle({ weight: Math.max(2, 2 * off / mpp()), dashArray: null }));
-  items.forEach(([l]) => l.addTo(bandLayer)); style();
-  bandLayer._style = style;
-}
-map.on('zoomend', () => bandLayer._style && bandLayer.getLayers().length && bandLayer._style());
-function zoneOf(dExpl, dCalz) {
-  const out = [];
-  if (dExpl < 0) out.push('Explanación de la carretera (calzada, arcén, cuneta o talud)');
-  else if (dExpl <= Z.dp) out.push('Zona de dominio público adyacente');
-  else if (dExpl <= Z.serv) out.push('Zona de servidumbre legal');
-  else if (dExpl <= Z.afec) out.push('Zona de afección');
-  if (dCalz <= Z.noed) out.push('Zona de no edificación');
-  return out.length ? out : ['Fuera de las zonas de protección'];
-}
-function openAutorizacion(ll) {
-  clearTools('auth');
-  authState = authState || { pts: [], exp: '', sol: '', tipo: 'Acceso a finca' };
-  if (ll) { authState.pts = [ll]; analyse(); } else renderAuth();
-}
-function analyse() {
-  const st = authState; if (!st.pts.length) return renderAuth();
-  // punto más desfavorable (más cerca de la carretera) y más alejado
-  const samples = [];
-  st.pts.forEach((p, i) => { samples.push(p); const q = st.pts[(i + 1) % st.pts.length]; if (st.pts.length > 2 || (st.pts.length === 2 && i === 0))
-    for (let t = 0.1; t < 1; t += 0.1) samples.push(L.latLng(p.lat + (q.lat - p.lat) * t, p.lng + (q.lng - p.lng) * t)); });
-  let near = null, far = null;
-  samples.forEach(s => { const n = nearest(s); if (!near || n.d < near.d) near = { ...n, p: s }; if (!far || n.d > far.d) far = { ...n, p: s }; });
-  const hw = halfWidth(near.mat, near.pk);
-  st.res = { near, far, hw, dCalz: near.d - hw, dExpl: near.d - hw - Z.extra, dCalzFar: far.d - hw, dExplFar: far.d - hw - Z.extra };
-  drawBands(near.mat, near.pk);
-  renderAuth();
-}
-
-function renderAuth() {
-  const st = authState, r = st.res;
-  shapeLayer.clearLayers();
-  if (st.pts.length > 2) L.polygon(st.pts, { color: '#5f3dc4', weight: 2, fillOpacity: 0.15, interactive: false }).addTo(shapeLayer);
-  else if (st.pts.length === 2) L.polyline(st.pts, { color: '#5f3dc4', weight: 3, interactive: false }).addTo(shapeLayer);
-  st.pts.forEach(p => L.circleMarker(p, { radius: 5, color: '#fff', weight: 2, fillColor: '#5f3dc4', fillOpacity: 1, interactive: false }).addTo(shapeLayer));
-  if (r) L.polyline([r.near.p, r.near.at], { color: '#5f3dc4', weight: 2, dashArray: '5 4', interactive: false }).addTo(shapeLayer);
-  const zones = r ? zoneOf(r.dExpl, r.dCalz) : [], zonesFar = r ? zoneOf(r.dExplFar, r.dCalzFar) : [];
-  const affected = r && !(zones.length === 1 && zones[0].startsWith('Fuera'));
-  openPanel(`<div class="ph"><div><h3>Autorización · zonas de protección</h3><p>Ley 8/2001 de Carreteras de Andalucía · red provincial</p></div></div>
-    <form id="au-form" class="ed-form">
-      <div class="ef-row"><label class="ef"><span>Nº de expediente</span><input id="au-exp" value="${esc(st.exp)}" placeholder="2026/154"></label>
-      <label class="ef"><span>Tipo de actuación</span><select id="au-tipo">${['Acceso a finca', 'Vallado o cerramiento', 'Edificación', 'Cruce o paralelismo de servicios', 'Cartel o publicidad', 'Plantación o tala', 'Otras obras'].map(t => `<option ${t === st.tipo ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
-      <label class="ef"><span>Solicitante</span><input id="au-sol" value="${esc(st.sol)}"></label>
-      <div class="actions" style="margin-top:0"><button class="btn" type="button" id="au-pt">Situar punto</button><button class="btn" type="button" id="au-poly">Dibujar actuación / parcela</button></div>
-    </form>
-    ${r ? `<div class="sec"><h4>Situación</h4><dl class="kv">
-      <dt>Carretera</dt><dd><b>${esc(r.near.mat)}</b> · PK ${fmtPK(r.near.pk)} · margen ${esc(r.near.side || '—')}</dd>
-      <dt>Distancia al eje</dt><dd>${fmt2(r.near.d)} m${st.pts.length > 1 ? ` (punto más cercano) · ${fmt2(r.far.d)} m (más lejano)` : ''}</dd>
-      <dt>A la arista de calzada</dt><dd>${fmt2(r.dCalz)} m</dd>
-      <dt>A la arista de explanación</dt><dd>${fmt2(r.dExpl)} m <span class="muted">(estimada)</span></dd></dl></div>
-    <div class="sec"><h4>Resultado</h4><ul class="list">${zones.map(z => `<li class="${affected ? 'hit' : ''}"><span>${esc(z)}</span></li>`).join('')}
-      ${st.pts.length > 1 && zonesFar.join() !== zones.join() ? `<li><span class="muted">Parte más alejada: ${esc(zonesFar.join(' · '))}</span></li>` : ''}</ul>
-      <p class="lg-note">${affected ? 'La actuación se sitúa en zona de protección de la carretera: requiere autorización previa de la Diputación como titular.' : 'La actuación queda fuera de las zonas de protección de la carretera.'}</p></div>` :
-      '<p class="muted">Sitúa un punto o dibuja la actuación en el mapa.</p>'}
-    <details class="sec"><summary><b>Anchos de las zonas</b> <span class="muted">(editables)</span></summary>
-      <div class="ef-row" style="margin-top:8px"><label class="ef"><span>Dominio público hasta (m)</span><input class="zw" data-z="dp" value="${Z.dp}"></label><label class="ef"><span>Servidumbre hasta (m)</span><input class="zw" data-z="serv" value="${Z.serv}"></label></div>
-      <div class="ef-row"><label class="ef"><span>Afección hasta (m)</span><input class="zw" data-z="afec" value="${Z.afec}"></label><label class="ef"><span>No edificación hasta (m)</span><input class="zw" data-z="noed" value="${Z.noed}"></label></div>
-      <label class="ef"><span>De la arista de calzada a la de explanación (m)</span><input class="zw" data-z="extra" value="${Z.extra}"></label>
-      <p class="lg-note">Dominio público, servidumbre y afección se miden desde la arista exterior de la explanación. La no edificación se mide desde la arista exterior de la calzada. La semianchura de la calzada sale del inventario de anchura. Valores por defecto para carreteras convencionales de la red provincial: compruébalos con el servicio jurídico. <a href="#" id="au-def">Restaurar</a></p>
-    </details>
-    <div class="sec"><h4>Leyenda</h4>${ZONES().slice().reverse().map(z => `<div class="lg"><span class="sw" style="background:${z.c};height:10px;opacity:.8"></span>${z.l} · ${z.w} m</div>`).join('')}</div>
-    <div class="actions"><button class="btn primary" id="au-print" ${r ? '' : 'disabled'}>Generar informe</button><button class="btn" id="au-clear">Limpiar</button></div>`);
-  const keep = () => Object.assign(st, { exp: $('#au-exp').value, sol: $('#au-sol').value, tipo: $('#au-tipo').value });
-  ['au-exp', 'au-sol', 'au-tipo'].forEach(id => $('#' + id).addEventListener('change', keep));
-  $('#au-pt').onclick = () => { keep(); pick('Pulsa la situación de la actuación', ll => { pickEnd(); if (ll) { st.pts = [ll]; analyse(); } else renderAuth(); }); };
-  $('#au-poly').onclick = () => {
-    keep(); const pts = [];
-    pick('Pulsa los vértices; pulsa de nuevo el primero (o Terminar) para cerrar', ll => {
-      if (!ll) { if (pts.length >= 2) { st.pts = pts; analyse(); } else renderAuth(); return; }
-      if (pts.length > 2 && map.latLngToContainerPoint(ll).distanceTo(map.latLngToContainerPoint(pts[0])) < 14) { pickEnd(); st.pts = pts; analyse(); return; }
-      pts.push(ll); shapeLayer.clearLayers();
-      L.polyline(pts, { color: '#5f3dc4', weight: 2, dashArray: '5 4', interactive: false }).addTo(shapeLayer);
-      pts.forEach(p => L.circleMarker(p, { radius: 4, color: '#fff', weight: 2, fillColor: '#5f3dc4', fillOpacity: 1, interactive: false }).addTo(shapeLayer));
-    });
-    $('#pick-cancel').textContent = 'Terminar';
-  };
-  document.querySelectorAll('.zw').forEach(i => (i.onchange = e => { Z[e.target.dataset.z] = +e.target.value.replace(',', '.') || 0; LS.set('dph-zonas', Z); st.pts.length ? analyse() : renderAuth(); }));
-  $('#au-def').onclick = e => { e.preventDefault(); Object.assign(Z, ZDEF); LS.set('dph-zonas', Z); st.pts.length ? analyse() : renderAuth(); };
-  $('#au-clear').onclick = () => { authState = null; bandLayer.clearLayers(); shapeLayer.clearLayers(); openAutorizacion(); };
-  $('#au-print').onclick = () => { keep(); printAuth(); };
-}
-function printAuth() {
-  const st = authState, r = st.res; if (!r) return;
-  const zones = zoneOf(r.dExpl, r.dCalz), affected = !(zones.length === 1 && zones[0].startsWith('Fuera'));
-  // plano de situación vectorial a 1:1000 sobre ortofoto, centrado en la actuación
-  const c = UTM.fwd(r.near.p.lat, r.near.p.lng, 29), o = { scale: 1000, base: 'pnoa', pk: true, context: true };
-  const mmW = 180, mmH = 120, s = { cx: c.x, cy: c.y, ang: 0 };
-  const extra = (T, k) => {
-    let g = ''; const hw = r.hw;
-    const parts = axisParts(r.near.mat, Math.max(0, r.near.pk - 400), Math.min(roadEnd(r.near.mat), r.near.pk + 400));
-    for (const zz of ZONES()) {
-      const off = (zz.ref === 'calzada' ? hw : hw + Z.extra) + zz.w;
-      parts.forEach(p => (g += `<path d="${pathMM(p.coords, T)}" style="fill:none;stroke:${zz.c};stroke-opacity:${zz.k === 'noed' ? .25 : .4};stroke-width:${(2 * off * k).toFixed(2)};stroke-linejoin:round"/>`));
-    }
-    const P = st.pts.map(p => T(...utmOf([p.lng, p.lat])));
-    if (P.length > 2) g += `<path d="M${P.map(q => q.map(v => v.toFixed(2)).join(' ')).join('L')}Z" style="fill:rgba(95,61,196,.2);stroke:#5f3dc4;stroke-width:.6"/>`;
-    else P.forEach(q => (g += `<circle cx="${q[0].toFixed(2)}" cy="${q[1].toFixed(2)}" r="1.6" style="fill:#5f3dc4;stroke:#fff;stroke-width:.5"/>`));
-    return g;
-  };
-  const clip = 'ca' + Date.now();
-  const plan = `<svg width="${mmW}mm" height="${mmH}mm" viewBox="0 0 ${mmW} ${mmH}" class="sheet-svg"><defs><clipPath id="${clip}"><rect width="${mmW}" height="${mmH}"/></clipPath></defs>
-    <g clip-path="url(#${clip})"><rect width="${mmW}" height="${mmH}" class="sh-bg"/>${mapContent(s, o, r.near.mat, mmW, mmH, extra)}</g>
-    <rect width="${mmW}" height="${mmH}" class="sh-fr"/>${northArrow(mmW - 10, 11, 0)}<rect x="4" y="${mmH - 9}" width="70" height="7" class="sb-bg"/>${scaleBar(8, mmH - 4, 1000)}</svg>`;
-  const html = `<div class="doc"><div class="doc-h"><img src="img/escudo.png" alt=""><div><b>Diputación Provincial de Huelva</b><br>Informe sobre zonas de protección de carreteras</div><div class="doc-d">${today()}</div></div>
-    <h1>Expediente ${esc(st.exp || 's/n')} · ${esc(st.tipo)}</h1>
-    <table class="kv2"><tr><td>Solicitante</td><td>${esc(st.sol || '—')}</td></tr><tr><td>Carretera</td><td>${esc(r.near.mat)} · ${esc(roadInfo(r.near.mat).den || '')}</td></tr>
-    <tr><td>Situación</td><td>PK ${fmtPK(r.near.pk)} · margen ${esc(r.near.side || '—')}</td></tr>
-    <tr><td>Coordenadas (ETRS89 UTM 29N)</td><td>X ${fmtN(c.x, 1)} · Y ${fmtN(c.y, 1)}</td></tr>
-    <tr><td>Distancia mínima al eje</td><td>${fmt2(r.near.d)} m · a la arista de calzada ${fmt2(r.dCalz)} m · a la arista de explanación ${fmt2(r.dExpl)} m (estimada)</td></tr>
-    <tr><td>Zonas afectadas</td><td><b>${esc(zones.join(' · '))}</b></td></tr></table>
-    ${plan}
-    <p class="doc-n">Zonas consideradas: dominio público adyacente ${Z.dp} m, servidumbre legal ${Z.serv} m y afección ${Z.afec} m desde la arista exterior de la explanación; no edificación ${Z.noed} m desde la arista exterior de la calzada (Ley 8/2001, de Carreteras de Andalucía). La arista de explanación se ha estimado a partir del inventario (${fmt2(r.hw * 2)} m de calzada + ${fmt2(Z.extra)} m); debe comprobarse en campo.</p>
-    <p>${affected ? 'La actuación se sitúa en zona de protección de la carretera, por lo que requiere autorización previa de la Diputación Provincial de Huelva como titular de la vía, con las condiciones que se establezcan.' : 'La actuación se sitúa fuera de las zonas de protección de la carretera.'}</p>
-    <div class="doc-sig">El técnico,<br><br><br>Fdo.: ____________________</div></div>`;
-  printPages([html], 'A4', `Informe ${st.exp || ''}`, true);
-}
-
-/* ================================================================
    Menú de herramientas y enlaces desde la ficha
    ================================================================ */
 function menu() {
@@ -946,7 +799,6 @@ function menu() {
       <button class="tool" data-tool="planos"><b>Serie de planos</b><span>Planta a escala de una carretera, hoja a hoja, con perfil opcional</span></button>
       <button class="tool" data-tool="perfil"><b>Perfil longitudinal</b><span>Cotas y pendientes del terreno a lo largo del eje</span></button>
       <button class="tool" data-tool="medicion"><b>Mediciones</b><span>Longitudes, superficies y presupuesto entre dos PK</span></button>
-      <button class="tool" data-tool="autorizacion"><b>Autorizaciones</b><span>Zonas de protección y afección de una actuación</span></button>
     </div>`);
 }
 $('#b-tools').onclick = menu;
@@ -956,10 +808,9 @@ document.addEventListener('click', e => {
   if (t === 'planos') openPlanos(mat);
   else if (t === 'perfil') openProfile(mat);
   else if (t === 'medicion') openMedicion(mat, isNaN(pk) ? undefined : Math.max(0, pk - 500), isNaN(pk) ? undefined : pk + 500);
-  else if (t === 'autorizacion') openAutorizacion(b.dataset.lat ? L.latLng(+b.dataset.lat, +b.dataset.lng) : null);
 });
 // limpiar capas de herramientas al cerrar el panel
-$('#panel-close').addEventListener('click', () => { frameLayer.clearLayers(); medLayer.clearLayers(); bandLayer.clearLayers(); shapeLayer.clearLayers(); if (pickCb) pickEnd(); });
+$('#panel-close').addEventListener('click', () => { frameLayer.clearLayers(); medLayer.clearLayers(); if (pickCb) pickEnd(); });
 
-window.DPH_TOOLS = { openPlanos, openProfile, openMedicion, openAutorizacion, computeSheets, profileData };
+window.DPH_TOOLS = { openPlanos, openProfile, openMedicion, computeSheets, profileData, profileStats, axisParts, axisPoint, nearest, breakdown, segAt, mats, roadEnd, roadInfo, segs, parsePK };
 })();

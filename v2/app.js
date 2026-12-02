@@ -204,7 +204,8 @@ const OVERLAYS = [
   { id: 'zonas', label: 'Zonas de conservación', poly: 'rgba(47,158,68,.25)', def: false }
 ];
 
-const MITECO_KO = 'El servidor WMS del Ministerio (wms.mapama.gob.es) devuelve un error interno incluso a la petición GetCapabilities (comprobado el 24/11/2026). No es un fallo del visor: se podrá reactivar cuando lo reparen.';
+// MITECO ha migrado sus WMS de wms.mapama.gob.es (que da error interno desde nov. 2026) a GeoServer en gis.miteco.gob.es
+const MIT = 'https://gis.miteco.gob.es/geoserver/';
 const JA = 'https://www.juntadeandalucia.es/medioambiente/mapwms/';
 const IGN_ZI = 'https://servicios.idee.es/wms-inspire/riesgos-naturales/inundaciones';
 const IGN_MDT = 'https://servicios.idee.es/wms-inspire/mdt';
@@ -218,7 +219,9 @@ const WMS = [
     { id: 'zi100', label: 'Zona inundable T = 100 años', url: IGN_ZI, layers: 'NZ.Flood.FluvialT100' },
     { id: 'zi500', label: 'Zona inundable T = 500 años', url: IGN_ZI, layers: 'NZ.Flood.FluvialT500' },
     { id: 'zicost', label: 'Inundación costera T = 100 años', url: IGN_ZI, layers: 'NZ.Flood.MarinaT100' },
-    { id: 'dph', label: 'DPH cartográfico y zona de policía', org: 'MITECO', url: 'https://wms.mapama.gob.es/sig/Agua/DPHCartografico/wms.aspx', layers: '', broken: MITECO_KO },
+    { id: 'dph', label: 'DPH cartográfico, servidumbre y policía', org: 'MITECO · SNCZI (GeoServer)', url: MIT + 'agua/DPH_Estimado/wms', layers: 'DPH_Estimado' },
+    { id: 'dphdes', label: 'DPH deslindado', org: 'MITECO · SNCZI (GeoServer)', url: MIT + 'agua/DPH_Deslindado/wms', layers: 'DPH_Deslindado' },
+    { id: 'zfp', label: 'Zona de flujo preferente', org: 'MITECO · SNCZI (GeoServer)', url: MIT + 'agua/ZI_Laminas_ZFP/wms', layers: 'ZI_Laminas_ZFP' },
     { id: 'hred', label: 'Red hidrográfica', org: 'Instituto Geográfico Nacional · IDEE (INSPIRE)', url: 'https://servicios.idee.es/wms-inspire/hidrografia', layers: 'HY.Network' },
     { id: 'hmasas', label: 'Masas de agua', org: 'Instituto Geográfico Nacional · IDEE (INSPIRE)', url: 'https://servicios.idee.es/wms-inspire/hidrografia', layers: 'HY.PhysicalWaters.Waterbodies' },
     { id: 'hhum', label: 'Humedales', org: 'Instituto Geográfico Nacional · IDEE (INSPIRE)', url: 'https://servicios.idee.es/wms-inspire/hidrografia', layers: 'HY.PhysicalWaters.Wetland' },
@@ -253,7 +256,8 @@ const WMS = [
     { id: 'bicent', label: 'Entornos de protección', url: BICA, layers: 'CGPHA_ENTORNO' },
     { id: 'zsa', label: 'Zonas de servidumbre arqueológica', url: BICA, layers: 'ZSA_EXPEDIENTE' }] },
   { grp: 'Costas', items: [
-    { id: 'dpmt', label: 'Dominio Público Marítimo-Terrestre', org: 'MITECO · Dirección General de la Costa y el Mar', url: 'https://wms.mapama.gob.es/sig/Costas/DPMT/wms.aspx', layers: 'AM.CoastalZoneManagementArea', broken: MITECO_KO }] }
+    { id: 'dpmt', label: 'Deslinde del Dominio Público Marítimo-Terrestre', org: 'MITECO · Dirección General de la Costa y el Mar (GeoServer)', url: MIT + 'costas/dominio_publico_maritimo_terrestre/wms', layers: 'dominio_publico_maritimo_terrestre' },
+    { id: 'dpmtsp', label: 'Servidumbre de protección (información adicional)', org: 'MITECO · Dirección General de la Costa y el Mar (GeoServer)', url: MIT + 'costas/Servidumbre_Proteccion/wms', layers: 'Servidumbre_Proteccion' }] }
 ];
 
 /* ---------- estado persistente ---------- */
@@ -818,7 +822,9 @@ pbody.addEventListener('click', e => {
 function fitFeatures(fs) {
   if (!fs.length) return;
   const b = L.geoJSON({ type: 'FeatureCollection', features: fs }).getBounds();
-  const pad = isMobile() ? { paddingTopLeft: [20, 120], paddingBottomRight: [20, innerHeight * 0.45] } : { paddingTopLeft: [400, 80], paddingBottomRight: [70, 40] };
+  const ai = document.body.classList.contains('ai-open');
+  const pad = isMobile() ? { paddingTopLeft: [20, 120], paddingBottomRight: [20, innerHeight * (ai ? 0.75 : 0.45)] }
+    : { paddingTopLeft: [panel.hidden ? 40 : 400, 80], paddingBottomRight: [ai ? 500 : 70, 40] };
   map.fitBounds(b, { ...pad, maxZoom: 15 });
 }
 
@@ -854,8 +860,7 @@ async function showRoad(mat, ll, feat, limFeat, pkFix) {
     <div class="sec"><h4>Herramientas</h4><div class="actions" style="margin-top:4px">
       <button class="btn" data-tool="planos" data-mat="${esc(mat)}">Serie de planos</button>
       <button class="btn" data-tool="perfil" data-mat="${esc(mat)}">Perfil longitudinal</button>
-      <button class="btn" data-tool="medicion" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Medición</button>
-      <button class="btn" data-tool="autorizacion" data-lat="${at.lat}" data-lng="${at.lng}">Autorización aquí</button></div></div>`);
+      <button class="btn" data-tool="medicion" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Medición</button></div></div>`);
   const [pav, anc, tra, lim, afo] = await Promise.all(['pavimento', 'anchura', 'trafico', 'limitaciones', 'aforos'].map(n => load(n).catch(() => null)));
   if (!document.getElementById('here')) return;
   const sp = segAt(pav, mat, pk), sa = segAt(anc, mat, pk), stf = segAt(tra, mat, pk);
@@ -1338,7 +1343,7 @@ addEventListener('hashchange', () => { const h = readHash(); if (h) { map.setVie
 /* ---------- API para el editor ---------- */
 window.DPH = { $, esc, fmtPK, fmtN, fmtLen, toast, busy, DATA, load, map, S, CLS, STYLE, EDIT, L_, RC, UTM, NET, fitFeatures, closeLayers,
   openPanel, closePanel, highlight, pin, refreshData, applyStyle, setOverlay, geomLength, projectOn, pointAt, pkOnSegment,
-  partsOf, haversine, isMobile, reorder, ready: () => buildPromise };
+  partsOf, haversine, isMobile, reorder, gotoPK, showRoad, setWms, WMS_ALL, ready: () => buildPromise };
 
 /* ================================================================
    Arranque

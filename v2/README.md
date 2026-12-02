@@ -46,6 +46,9 @@ Si la fuente está instalada en el equipo, se usa sin el archivo. Si no, se ve A
 - **XY**: activa o desactiva que al pulsar el mapa se muestren las coordenadas. Por defecto está desactivado.
 - **(i) Consultar WMS**: con el botón activo, al pulsar el mapa se consulta qué hay en ese punto en los WMS encendidos (GetFeatureInfo).
 - En **Capas → Servicios WMS**, el botón (i) de cada servicio muestra organismo, capa, URL, leyenda y enlace a GetCapabilities.
+- Los WMS del Ministerio (DPMT, DPH) se han pasado a su nuevo servidor `gis.miteco.gob.es/geoserver`, porque el antiguo `wms.mapama.gob.es` da error interno.
+  Se han añadido DPH deslindado, zona de flujo preferente y servidumbre de protección de costas.
+  La consulta de información (botón i) de estos servicios puede fallar desde el navegador mientras el Ministerio no corrija una cabecera CORS duplicada; en ese caso el visor ofrece abrir la consulta en una ventana aparte.
 
 ## Herramientas (botón del maletín, o desde la ficha de una carretera)
 
@@ -66,15 +69,21 @@ Si la fuente está instalada en el equipo, se usa sin el archivo. Si no, se ve A
   - El catálogo de partidas se puede editar: activar o desactivar partidas, cambiar precios, espesores y dotaciones. El catálogo se guarda en ese navegador.
   - Calcula el PEM, GG + BI y el IVA.
   - Exporta a **BC3 (FIEBDC-3, abre en Presto/Arquímedes)** y a CSV, o se imprime. **Los precios son de ejemplo**: hay que poner los del cuadro de precios de la Diputación (`BASE_CAT` en `tools.js`).
-- **Autorizaciones**:
-  - Se sitúa un punto o se dibuja la actuación o la parcela. La herramienta da la carretera, el PK y el margen, y las distancias al eje, a la arista de la calzada y a la arista de la explanación (estimada con la anchura del inventario más un margen editable).
-  - Indica en qué zona cae, según la Ley 8/2001 de Carreteras de Andalucía:
-    - dominio público adyacente: 3 m;
-    - servidumbre legal: 8 m;
-    - afección: 25 m, desde la arista de la explanación;
-    - no edificación: 25 m, desde la arista de la calzada.
-  - Las bandas se dibujan en el mapa.
-  - Genera un **informe A4** con la ortofoto a 1:1000 y las zonas. Las distancias se pueden editar: **compruébalas con el servicio jurídico**.
+## Asistente de IA (botón de la estrella)
+
+Responde preguntas sobre la red en lenguaje natural y muestra en el mapa lo que encuentra:
+- "¿Qué tramos tienen más de 2.000 vehículos al día?", "¿hay puentes limitados a menos de 20 t?"
+- "Llévame al PK 12+300 de la HU-4103", "¿qué carreteras pasan por Aracena?"
+- "km de red por zona de conservación", "perfil longitudinal de la HU-3110", "saca los planos de la HU-5101 a 1:2000"
+- "activa las zonas inundables"
+
+Cómo funciona: el modelo de IA no recibe los datos; recibe funciones del visor (`ai.js`: buscar, ficha de carretera, consultar PK, filtrar tramos, estadísticas, red por municipio, punto más cercano, mostrar en el mapa, cambiar tema, capas WMS, perfil y herramientas). Cada cifra de la respuesta sale de una de esas consultas, y en la conversación se ve qué consultas ha hecho.
+
+Conexión (`ai-config.js`):
+- **Con intermediario (recomendado):** pon en `proxy` la dirección del Worker de `tools/ai-proxy` (instrucciones en su `LEEME.md`). La clave del servicio de IA queda fuera del navegador; el personal entra con un código de acceso.
+- **Modo administrador:** sin `proxy`, en Ajustes del asistente puedes poner tu propia clave de la API de Anthropic. Se guarda solo en ese navegador. Solo para pruebas y demostraciones.
+
+Las respuestas llevan el aviso de que las genera una IA (obligación de transparencia del Reglamento europeo de IA).
 
 El editor de capas (modo administrador) queda para una versión posterior: no está incluido en esta.
 
