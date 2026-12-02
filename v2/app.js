@@ -831,7 +831,8 @@ function fitFeatures(fs) {
 function segAt(geo, mat, pk) {
   if (!geo || pk == null) return null;
   const fs = geo.features.filter(f => f.properties.mat === mat);
-  return fs.find(f => pk >= f.properties.ini - 0.5 && pk <= f.properties.fin + 0.5) || null;
+  // si hay tramos repetidos (p. ej. tráfico de dos campañas), vale el último, que es el más reciente
+  return fs.filter(f => pk >= f.properties.ini - 0.5 && pk <= f.properties.fin + 0.5).pop() || null;
 }
 
 /** Ficha de una carretera provincial en un punto. */

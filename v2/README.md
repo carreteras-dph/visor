@@ -69,21 +69,29 @@ Si la fuente está instalada en el equipo, se usa sin el archivo. Si no, se ve A
   - El catálogo de partidas se puede editar: activar o desactivar partidas, cambiar precios, espesores y dotaciones. El catálogo se guarda en ese navegador.
   - Calcula el PEM, GG + BI y el IVA.
   - Exporta a **BC3 (FIEBDC-3, abre en Presto/Arquímedes)** y a CSV, o se imprime. **Los precios son de ejemplo**: hay que poner los del cuadro de precios de la Diputación (`BASE_CAT` en `tools.js`).
-## Asistente de IA (botón de la estrella)
+## Asistente (botón de la estrella)
 
-Responde preguntas sobre la red en lenguaje natural y muestra en el mapa lo que encuentra:
-- "¿Qué tramos tienen más de 2.000 vehículos al día?", "¿hay puentes limitados a menos de 20 t?"
-- "Llévame al PK 12+300 de la HU-4103", "¿qué carreteras pasan por Aracena?"
-- "km de red por zona de conservación", "perfil longitudinal de la HU-3110", "saca los planos de la HU-5101 a 1:2000"
-- "activa las zonas inundables"
+Responde preguntas sobre la red **solo con los datos del visor** y muestra en el mapa lo que encuentra. Cada respuesta indica qué consulta ha hecho y de qué capa sale.
 
-Cómo funciona: el modelo de IA no recibe los datos; recibe funciones del visor (`ai.js`: buscar, ficha de carretera, consultar PK, filtrar tramos, estadísticas, red por municipio, punto más cercano, mostrar en el mapa, cambiar tema, capas WMS, perfil y herramientas). Cada cifra de la respuesta sale de una de esas consultas, y en la conversación se ve qué consultas ha hecho.
+Ejemplos de lo que entiende:
+- Ficha: "HU-3110", "recorrido de la HU-5101", "tráfico de la HU-3105" (y luego "¿y sus limitaciones?").
+- PK: "PK 12+300 de la HU-4103", "hu4103 pk 12,3".
+- Filtros: "IMD mayor de 2000", "más de 100 pesados", "categoría T2", "carreteras estrechas", "firme de riego", "puentes de menos de 20 t", "zona norte".
+- Totales y repartos: "km de red", "por zona", "por pavimento", "por municipio", "la más larga", "las 5 con más tráfico".
+- Municipios y núcleos: "carreteras de Aracena", "carretera de El Rocío".
+- Coordenadas: "37.25, -6.95" o "684622 4131487".
+- Mapa: "colorea por IMD", "activa catastro", "quita la red natura".
+- Herramientas: "perfil de la HU-3110", "planos de la HU-5101 a 1:2000", "medición de la HU-3101 del 2+000 al 4+500".
+- "¿Qué puedes hacer?" muestra la lista completa.
 
-Conexión (`ai-config.js`):
-- **Con intermediario (recomendado):** pon en `proxy` la dirección del Worker de `tools/ai-proxy` (instrucciones en su `LEEME.md`). La clave del servicio de IA queda fuera del navegador; el personal entra con un código de acceso.
-- **Modo administrador:** sin `proxy`, en Ajustes del asistente puedes poner tu propia clave de la API de Anthropic. Se guarda solo en ese navegador. Solo para pruebas y demostraciones.
+Motores (Ajustes del asistente):
+- **Automático (por defecto).** Las preguntas habituales las resuelve un intérprete de reglas fijas, al instante y en cualquier dispositivo. Si una pregunta no encaja y el navegador es un Chrome de ordenador con la IA integrada (Gemini Nano), esa IA, en el propio equipo, interpreta la pregunta: solo elige qué consulta hacer. El texto de la respuesta sale siempre de plantillas con los datos del visor; la IA nunca escribe cifras. Gratis y sin enviar nada fuera del equipo. La primera vez Chrome descarga el modelo.
+- **Solo modo básico.** Reglas fijas, sin IA.
+- **Claude (opcional).** Con clave propia o con el intermediario de `tools/ai-proxy`. Es el único modo en que la IA redacta la respuesta; tiene coste por consulta.
 
-Las respuestas llevan el aviso de que las genera una IA (obligación de transparencia del Reglamento europeo de IA).
+Las reglas están en `ai.js` (funciones `entities` y `parse`); las respuestas, en `answer`. Si el personal hace preguntas que no entiende, se pueden añadir reglas.
+
+Nota sobre los datos de tráfico: la capa de tráfico trae algunos tramos repetidos con dos campañas de aforo (14 tramos, por ejemplo HU-3110 PK 0+000–2+500 con 5.858 y 6.506 veh/día). El visor y el asistente usan el dato más reciente y el asistente muestra también el anterior.
 
 El editor de capas (modo administrador) queda para una versión posterior: no está incluido en esta.
 

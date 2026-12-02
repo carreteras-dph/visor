@@ -100,7 +100,7 @@ function nearest(ll) {
   }
   return { mat: best.f.properties.mat, pk: best.pk, d: best.d, side, f: best.f, at: L.latLng(best.lat, best.lng) };
 }
-const segAt = (name, mat, pk) => DATA[name] && DATA[name].features.find(f => f.properties.mat === mat && pk >= f.properties.ini && pk <= f.properties.fin);
+const segAt = (name, mat, pk) => DATA[name] && DATA[name].features.filter(f => f.properties.mat === mat && pk >= f.properties.ini && pk <= f.properties.fin).pop();
 /** Reparto de una capa de inventario (eventos) en un rango de PK: {valor: metros}. */
 function breakdown(name, key, mat, a, b) {
   const out = {};
@@ -109,7 +109,7 @@ function breakdown(name, key, mat, a, b) {
   for (const f of DATA[name].features) {
     const p = f.properties; if (p.mat !== mat) continue;
     const lo = Math.max(a, p.ini), hi = Math.min(b, p.fin); if (hi <= lo) continue;
-    if (seen.some(s => s[0] === lo && s[1] === hi)) continue; // tramos duplicados
+    if (seen.some(s => s[0] === lo && s[1] === hi)) continue; // tramos duplicados (se queda el primero en orden inverso = el más reciente)
     seen.push([lo, hi]);
     const v = p[key] ?? 'sin dato'; out[v] = (out[v] || 0) + (hi - lo);
   }
@@ -366,13 +366,14 @@ function drawFrames(sheets, sel) {
   });
 }
 
-async function openPlanos(mat, a, b, withProfile) {
+async function openPlanos(mat, a, b, withProfile, opts) {
   await D.ready(); await Promise.all(['ppkk', 'nucleos', 'municipios'].map(n => load(n).catch(() => null)));
   mat = mat || mats()[0];
   const end = roadEnd(mat);
   a = isNaN(a) || a == null ? 0 : a; b = isNaN(b) || b == null ? end : Math.min(b, end);
   clearTools('planos');
   if (withProfile) PL.profile = true;
+  if (opts) Object.assign(PL, opts);
   const opt = (k, v, l) => `<option value="${v}" ${String(PL[k]) === String(v) ? 'selected' : ''}>${l}</option>`;
   openPanel(`<div class="ph"><div><h3>Serie de planos</h3><p>Planta a escala sobre el eje, lista para imprimir o guardar en PDF.</p></div></div>
     <form id="pl-form" class="ed-form">

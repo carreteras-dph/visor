@@ -1,12 +1,13 @@
-/* Asistente de IA del visor.
- * El modelo de lenguaje NO recibe los datos: recibe un juego de funciones (consultar PK, filtrar tramos,
- * estadísticas, mostrar en el mapa…) que se ejecutan aquí, en el navegador, sobre los datos del visor.
- * Así cada cifra de la respuesta sale de una consulta real y el mapa muestra lo que se responde.
+/* Asistente del visor.
+ * Responde SOLO con los datos del visor: cada respuesta sale de una función (consultar PK, filtrar tramos,
+ * estadísticas, municipio…) que se ejecuta aquí, en el navegador, y de una plantilla de texto fija.
  *
- * Conexión (ai-config.js):
- *  - proxy: URL de un intermediario propio (tools/ai-proxy) que guarda la clave del servicio de IA. Recomendado.
- *  - sin proxy: el administrador puede poner su propia clave de la API de Anthropic en Ajustes;
- *    se guarda solo en ese navegador. No usar en equipos compartidos.
+ * Motores (Ajustes del asistente):
+ *  - Automático (por defecto): reglas fijas para las preguntas habituales; si la pregunta no encaja y el navegador
+ *    tiene la IA de Chrome (Gemini Nano, Prompt API), esa IA solo interpreta la pregunta (elige función y datos).
+ *    Gratis y sin enviar datos fuera del equipo.
+ *  - Solo modo básico: reglas fijas, sin IA. Funciona en cualquier navegador y en el móvil.
+ *  - Claude (opcional): con clave propia o intermediario (tools/ai-proxy). Es el único modo en que la IA redacta.
  */
 (() => {
 'use strict';
@@ -30,7 +31,7 @@ const norm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLow
 const normMat = s => { const m = String(s || '').toUpperCase().replace(/\s/g, '').match(/^([A-Z]+)-?(\d+)$/); return m ? `${m[1]}-${m[2]}` : String(s || '').toUpperCase().trim(); };
 const pkIn = v => typeof v === 'number' ? v : T.parsePK(v);
 const km = m => Math.round(m / 10) / 100;
-const lbl = (cls, v) => { const it = CLS[cls] && CLS[cls].items.find(i => i.v === v); return it ? (it.d ? `${it.l} (${it.d})` : it.l) : v; };
+const lbl = (cls, v) => { const it = CLS[cls] && CLS[cls].items.find(i => i.v === v); return it ? (cls === 'pav' ? it.d : it.d ? `${it.l} (${it.d})` : it.l) : v; };
 const roadExists = m => DATA.carreteras.features.some(f => f.properties.mat === m);
 const LAYERS = {
   trafico: { campos: { imd: 'IMD total (veh/día)', imdp: 'IMD de pesados (veh/día)', int: 'intervalo de IMD', cat: 'categoría de tráfico pesado (T2…T42)', sis: 'origen del dato (aforo/estimada)' } },
@@ -49,6 +50,9 @@ function cmp(a, op, b) {
     default: return norm(a) === norm(b);
   }
 }
+/* tramos repetidos (mismo PK inicial y final): el tráfico trae dos campañas; vale el último, que es el más reciente */
+const dedup = fs => { const m = new Map(); fs.forEach(f => m.set(f.properties.mat + '|' + f.properties.ini + '|' + f.properties.fin, f)); return [...m.values()]; };
+const prevOf = (fs, f) => fs.filter(g => g !== f && g.properties.mat === f.properties.mat && g.properties.ini === f.properties.ini && g.properties.fin === f.properties.fin);
 const featOf = (mat, a, b) => T.axisParts(mat, a, b).map(p => ({ type: 'Feature', properties: { mat }, geometry: { type: 'LineString', coordinates: p.coords } }));
 function show(features, fit = true) {
   D.highlight(features);
@@ -105,7 +109,8 @@ const TOOLS = [
       return { matricula: mat, denominacion: p.den, origen: p.ori, final: p.fin_, titular: p.tit, zona_conservacion: p.zona, longitud_m: end,
         anchura: ev('anchura', f => ({ pk: `${fmtPK(f.properties.ini)}–${fmtPK(f.properties.fin)}`, clase: lbl('anch', f.properties.v) })),
         pavimento: ev('pavimento', f => ({ pk: `${fmtPK(f.properties.ini)}–${fmtPK(f.properties.fin)}`, tipo: lbl('pav', f.properties.v) })),
-        trafico: ev('trafico', f => ({ pk: `${fmtPK(f.properties.ini)}–${fmtPK(f.properties.fin)}`, imd: f.properties.imd, imd_pesados: f.properties.imdp, categoria: f.properties.cat, origen: f.properties.sis })),
+        trafico: dedup(DATA.trafico.features.filter(f => f.properties.mat === mat)).sort((a, c) => a.properties.ini - c.properties.ini).map(f => ({ pk: `${fmtPK(f.properties.ini)}–${fmtPK(f.properties.fin)}`, imd: f.properties.imd, imd_pesados: f.properties.imdp, categoria: f.properties.cat, origen: f.properties.sis,
+          ...(prevOf(DATA.trafico.features, f).length ? { imd_dato_anterior: prevOf(DATA.trafico.features, f).map(g => g.properties.imd) } : {}) })),
         limitaciones: ev('limitaciones', f => ({ pk: `${fmtPK(f.properties.ini)}–${fmtPK(f.properties.fin)}`, motivo: f.properties.razon, ubicacion: f.properties.ubic, masa: f.properties.masa, anchura: f.properties.anch, altura: f.properties.alt })),
         aforos: ev('aforos', f => ({ pk: fmtPK(f.properties.pk), tipo: f.properties.tipo, año: f.properties.anyo, imd: f.properties.imd, pesados_pct: f.properties.pes })) };
     } },
@@ -133,10 +138,9 @@ const TOOLS = [
     run({ capa, campo, operador, valor, matricula, resaltar = true }) {
       const G = DATA[capa]; if (!G) return { error: 'Capa no cargada' };
       const mat = matricula ? normMat(matricula) : null;
-      const seen = new Set(), rows = [];
-      G.features.forEach(f => { const p = f.properties; if (mat && p.mat !== mat) return;
-        const key = p.mat + '|' + p.ini + '|' + p.fin; if (seen.has(key)) return;
-        if (cmp(p[campo], operador, valor)) { seen.add(key); rows.push(p); } });
+      const rows = [];
+      (capa === 'carreteras' ? G.features : dedup(G.features)).forEach(f => { const p = f.properties; if (mat && p.mat !== mat) return;
+        if (cmp(p[campo], operador, valor)) rows.push(p); });
       const tot = capa === 'carreteras' ? rows.reduce((s, p) => s + (p.fin - p.ini), 0) : rows.reduce((s, p) => s + (p.fin - p.ini), 0);
       if (resaltar) show(rows.flatMap(p => featOf(p.mat, p.ini, p.fin)));
       const byMat = {}; rows.forEach(p => (byMat[p.mat] = (byMat[p.mat] || 0) + (p.fin - p.ini)));
@@ -154,8 +158,8 @@ const TOOLS = [
       if (agrupar_por === 'total') return { carreteras_provinciales: mats.size, km_carreteras: totalKm, caminos: (DATA.caminos?.features || []).length, km_caminos: km((DATA.caminos?.features || []).reduce((s, f) => s + f.properties.lt, 0)) };
       const ev = { zona: ['carreteras', 'zona', null], pavimento: ['pavimento', 'v', 'pav'], anchura: ['anchura', 'v', 'anch'], intervalo_imd: ['trafico', 'int', 'imd'], categoria_pesados: ['trafico', 'cat', 'cat'] }[agrupar_por];
       if (ev) {
-        const out = {}, seen = new Set();
-        DATA[ev[0]].features.forEach(f => { const p = f.properties, k = p.mat + '|' + p.ini + '|' + p.fin; if (seen.has(k)) return; seen.add(k);
+        const out = {};
+        (ev[0] === 'carreteras' ? DATA[ev[0]].features : dedup(DATA[ev[0]].features)).forEach(f => { const p = f.properties;
           const g = ev[2] ? lbl(ev[2], p[ev[1]]) : p[ev[1]]; const o = (out[g] = out[g] || { m: 0, mats: new Set() }); o.m += p.fin - p.ini; o.mats.add(p.mat); });
         return { total_km_red: totalKm, grupos: Object.fromEntries(Object.entries(out).map(([k, v]) => [k, { km: km(v.m), carreteras: v.mats.size }])) };
       }
@@ -217,44 +221,388 @@ const TOOLS = [
         tramos_sobre_umbral: st.steep.slice(0, 30).map(s => ({ pk: `${fmtPK(s.a)}–${fmtPK(s.b)}`, pendiente_pct: Math.round(s.g * 10) / 10 })), fuente: 'Terreno orientativo (SRTM/EU-DEM)' };
     } },
   { name: 'abrir_herramienta', description: 'Abre una herramienta del visor ya rellenada: "planos" (serie de planos a escala para imprimir), "perfil" (perfil longitudinal) o "medicion" (medición y presupuesto entre dos PK).',
-    input_schema: { type: 'object', properties: { herramienta: { type: 'string', enum: ['planos', 'perfil', 'medicion'] }, matricula: { type: 'string' }, pk_inicio: { type: ['string', 'number'] }, pk_fin: { type: ['string', 'number'] } }, required: ['herramienta', 'matricula'] },
+    input_schema: { type: 'object', properties: { herramienta: { type: 'string', enum: ['planos', 'perfil', 'medicion'] }, matricula: { type: 'string' }, pk_inicio: { type: ['string', 'number'] }, pk_fin: { type: ['string', 'number'] }, escala: { type: 'number', description: 'solo planos: denominador, p. ej. 2000' } }, required: ['herramienta', 'matricula'] },
     label: i => `Abrir ${i.herramienta} · ${normMat(i.matricula)}`,
-    run({ herramienta, matricula, pk_inicio, pk_fin }) {
+    run({ herramienta, matricula, pk_inicio, pk_fin, escala }) {
       const mat = normMat(matricula); if (!roadExists(mat)) return { error: `No existe ${mat}` };
       const a = pk_inicio != null ? pkIn(pk_inicio) : undefined, b = pk_fin != null ? pkIn(pk_fin) : undefined;
-      if (herramienta === 'planos') T.openPlanos(mat, a, b); else if (herramienta === 'perfil') T.openProfile(mat, a, b); else T.openMedicion(mat, a, b);
-      return { ok: true, abierta: herramienta, nota: 'La herramienta se ha abierto en el panel lateral; el usuario puede ajustar las opciones.' };
+      const esc_ = [500, 1000, 2000, 5000, 10000, 25000].includes(+escala) ? { scale: +escala } : null;
+      if (herramienta === 'planos') T.openPlanos(mat, a, b, false, esc_); else if (herramienta === 'perfil') T.openProfile(mat, a, b); else T.openMedicion(mat, a, b);
+      return { ok: true, abierta: herramienta, matricula: mat, tramo: a != null || b != null ? `${fmtPK(a || 0)}–${fmtPK(b != null ? b : T.roadEnd(mat))}` : 'completa', escala: esc_ ? esc_.scale : undefined,
+        nota: 'La herramienta se ha abierto en el panel lateral; el usuario puede ajustar las opciones.' };
+    } },
+  { name: 'listar_limitaciones', description: 'Lista las limitaciones (puentes, gálibos, estrechamientos) de toda la red o de una carretera, con su masa, anchura y altura máximas.',
+    input_schema: { type: 'object', properties: { matricula: { type: 'string', description: 'opcional' } } },
+    label: i => `Limitaciones${i.matricula ? ' de ' + normMat(i.matricula) : ''}`,
+    run({ matricula }) {
+      const mat = matricula ? normMat(matricula) : null; if (mat && !roadExists(mat)) return { error: `No existe ${mat}` };
+      const rows = DATA.limitaciones.features.filter(f => !mat || f.properties.mat === mat).map(f => f.properties).sort((a, b) => a.mat.localeCompare(b.mat) || a.ini - b.ini);
+      show(rows.flatMap(p => featOf(p.mat, Math.max(0, p.ini - 30), p.fin + 30)));
+      return { total: rows.length, limitaciones: rows.map(p => ({ matricula: p.mat, pk: `${fmtPK(p.ini)}–${fmtPK(p.fin)}`, motivo: p.razon || '', ubicacion: p.ubic || '', masa: p.masa || '', anchura: p.anch || '', altura: p.alt || '' })) };
+    } },
+  { name: 'ranking', description: 'Ordena las carreteras provinciales por longitud, por IMD media ponderada o por IMD de pesados media, de mayor a menor o al revés.',
+    input_schema: { type: 'object', properties: { criterio: { type: 'string', enum: ['longitud', 'imd', 'pesados'] }, orden: { type: 'string', enum: ['mayor', 'menor'] }, n: { type: 'number' } }, required: ['criterio'] },
+    label: i => `Ranking por ${i.criterio}`,
+    run({ criterio, orden = 'mayor', n = 10 }) {
+      const ms = T.mats(), rows = ms.map(m => {
+        const tr = dedup(DATA.trafico.features.filter(f => f.properties.mat === m)), L0 = tr.reduce((s, f) => s + (f.properties.fin - f.properties.ini), 0) || 1;
+        const w = k => Math.round(tr.reduce((s, f) => s + f.properties[k] * (f.properties.fin - f.properties.ini), 0) / L0);
+        return { matricula: m, denominacion: T.roadInfo(m).den, longitud_m: T.roadEnd(m), imd_media: tr.length ? w('imd') : null, imd_pesados_media: tr.length ? w('imdp') : null };
+      }).filter(r => criterio === 'longitud' || r.imd_media != null);
+      const key = { longitud: 'longitud_m', imd: 'imd_media', pesados: 'imd_pesados_media' }[criterio];
+      rows.sort((a, b) => orden === 'menor' ? a[key] - b[key] : b[key] - a[key]);
+      const top = rows.slice(0, Math.max(1, Math.min(25, +n || 10)));
+      show(top.flatMap(r => featOf(r.matricula, 0, r.longitud_m)));
+      return { criterio, orden, carreteras: top };
     } }
 ];
 
-const SYSTEM = () => `Eres el asistente del visor de la red de carreteras y caminos de la Diputación Provincial de Huelva. Respondes en español, de forma breve y concreta, a técnicos del Servicio de Carreteras.
+/* ================================================================
+   Respuestas: plantillas fijas a partir del resultado de cada función.
+   En los modos "básico" e "IA de Chrome" el texto de la respuesta SIEMPRE sale de aquí:
+   la IA (si la hay) solo interpreta la pregunta, nunca redacta cifras.
+   ================================================================ */
+const kmS = v => `${fmtN(v, v < 10 ? 2 : 1)} km`;
+const ul = arr => arr.length ? `<ul>${arr.map(x => `<li>${x}</li>`).join('')}</ul>` : '';
+const more = (n, shown) => n > shown ? `<p class="ai-more">… y ${n - shown} más.</p>` : '';
+const b = x => `<b>${esc(x)}</b>`;
+const pl = (n, s, p) => `${fmtN(n)} ${n === 1 ? s : (p || s + 's')}`;
+const rangeLen = pk => { const [a, c] = String(pk).split('–'); return T.parsePK(c) - T.parsePK(a); };
+const SRC = {
+  buscar: 'carreteras, caminos, otras redes, municipios y núcleos', ficha_carretera: 'eje e inventario de la carretera (anuario 2024)', consultar_pk: 'inventario de anchura, pavimento, tráfico y limitaciones',
+  filtrar_tramos: 'inventario del visor', estadisticas_red: 'ejes e inventario del visor', red_en_municipio: 'ejes y términos municipales', punto_mas_cercano: 'ejes de la red provincial',
+  perfil_longitudinal: 'terreno orientativo (SRTM/EU-DEM) sobre el eje', listar_limitaciones: 'capa de limitaciones', ranking: 'ejes y capa de tráfico'
+};
+const OPS = { '>': 'mayor que', '>=': 'mayor o igual que', '<': 'menor que', '<=': 'menor o igual que', '=': 'igual a', '!=': 'distinto de', contiene: 'que contiene' };
+const CAMPO = { imd: 'IMD', imdp: 'IMD de pesados', int: 'intervalo de IMD', cat: 'categoría de pesados', v: 'valor', masa: 'masa máxima', anch: 'anchura máxima', alt: 'altura máxima', zona: 'zona de conservación', razon: 'motivo', ubic: 'ubicación', sis: 'origen del dato', den: 'denominación', tit: 'titular' };
+const valTxt = (capa, campo, v) => capa === 'anchura' ? lbl('anch', v) : capa === 'pavimento' ? lbl('pav', v) : campo === 'cat' ? lbl('cat', v) : campo === 'imd' || campo === 'imdp' ? `${fmtN(num(v))} veh/día` : String(v);
 
-Reglas:
-- Toda cifra (longitudes, PK, IMD, anchuras, limitaciones, cotas…) debe salir de una función. Nunca inventes ni estimes datos de la red. Si un dato no está en el visor, dilo.
-- Los PK se escriben como 12+300. Las longitudes en km con un decimal salvo que importe el detalle.
-- La anchura del inventario es por clases (<5, 5–7, >7 m), no un valor medido. El terreno del perfil es orientativo.
-- Usa el mapa: resalta o encuadra lo que respondes. Si abres una herramienta, dilo en una frase.
-- Indica de qué capa sale la respuesta (p. ej. "según el inventario de tráfico").
-- No das asesoramiento jurídico vinculante. Para preguntas legales, orienta y recomienda la comprobación del técnico o del servicio jurídico.
-- No puedes modificar datos: solo consultar y mostrar.
-- Formato: párrafos cortos y, si hay varias filas, una lista con guiones. Sin tablas grandes ni títulos.
-
-Datos del visor: ${DATA.carreteras ? new Set(DATA.carreteras.features.map(f => f.properties.mat)).size : '?'} carreteras provinciales (HU-), ${DATA.caminos ? DATA.caminos.features.length : '?'} caminos provinciales (HV-), inventario de anchura y pavimento (anuario 2024), tráfico por tramos (IMD, pesados, categoría), limitaciones (puentes y gálibos), estaciones de aforo, municipios y núcleos. Fecha de hoy: ${new Date().toLocaleDateString('es-ES')}.`;
+function answer(name, input, r, focus) {
+  if (!r) return '<p>Sin resultado.</p>';
+  if (r.error) return `<p class="ai-err">${esc(r.error)}</p>`;
+  switch (name) {
+    case 'buscar': {
+      const parts = [];
+      if (r.carreteras.length) parts.push(`<p>Carreteras provinciales:</p>${ul(r.carreteras.filter(x => x !== '…').map(x => `${b(x.matricula)} · ${esc(x.denominacion)} (${kmS(x.longitud_m / 1000)})`))}`);
+      if (r.caminos.length) parts.push(`<p>Caminos provinciales:</p>${ul(r.caminos.filter(x => x !== '…').map(x => `${b(x.matricula)} · ${esc(x.denominacion)} (${kmS(x.longitud_m / 1000)})`))}`);
+      if (r.otras_redes.length) parts.push(`<p>Otras carreteras (no provinciales):</p>${ul(r.otras_redes.filter(x => x !== '…').map(x => `${b(x.matricula)} · ${esc(x.red)}${x.titular ? ' · ' + esc(x.titular) : ''}`))}`);
+      if (r.municipios.length) parts.push(`<p>Municipios: ${r.municipios.filter(x => x !== '…').map(esc).join(', ')}</p>`);
+      if (r.nucleos.length) parts.push(`<p>Núcleos: ${r.nucleos.filter(x => x !== '…').map(x => `${esc(x.nombre)} (${esc(x.municipio)})`).join(', ')}</p>`);
+      return parts.length ? parts.join('') : `<p>No encuentro nada con «${esc(input.texto)}» en los datos del visor.</p>`;
+    }
+    case 'ficha_carretera': {
+      const head = `<p>${b(r.matricula)} · ${esc(r.denominacion || '')}</p>`;
+      const agg = (arr, k) => { const o = {}; arr.forEach(x => (o[x[k]] = (o[x[k]] || 0) + rangeLen(x.pk))); return Object.entries(o).sort((a, c) => c[1] - a[1]); };
+      const imds = r.trafico.map(t => t.imd).filter(v => v != null);
+      if (focus === 'longitud') return head + `<p>Mide <b>${kmS(r.longitud_m / 1000)}</b> (PK 0+000 a ${fmtPK(r.longitud_m)}), de ${esc(r.origen || '—')} a ${esc(r.final || '—')}.</p>`;
+      if (focus === 'recorrido') return head + `<p>Va de <b>${esc(r.origen || '—')}</b> a <b>${esc(r.final || '—')}</b>, con ${kmS(r.longitud_m / 1000)}. Zona de conservación ${esc(r.zona_conservacion || '—')}.</p>`;
+      if (focus === 'trafico') return head + `<p>Tráfico por tramos (dato más reciente):</p>${ul(r.trafico.map(t => `PK ${esc(t.pk)}: <b>${fmtN(t.imd)} veh/día</b>, ${fmtN(t.imd_pesados)} pesados (${esc(t.categoria)}, ${esc(t.origen)})${t.imd_dato_anterior ? ` · <span class="ai-more">campaña anterior: ${t.imd_dato_anterior.map(v => fmtN(v)).join(', ')} veh/día</span>` : ''}`))}`;
+      if (focus === 'anchura') return head + `<p>Anchura de calzada por tramos:</p>${ul(r.anchura.map(t => `PK ${esc(t.pk)}: <b>${esc(t.clase)}</b>`))}`;
+      if (focus === 'pavimento') return head + `<p>Pavimento por tramos:</p>${ul(r.pavimento.map(t => `PK ${esc(t.pk)}: <b>${esc(t.tipo)}</b>`))}`;
+      if (focus === 'limitaciones') return head + (r.limitaciones.length ? `<p>${pl(r.limitaciones.length, 'limitación', 'limitaciones')}:</p>${ul(r.limitaciones.map(l => `PK ${esc(l.pk)}: ${esc(l.motivo || 'limitación')}${l.ubicacion ? ' (' + esc(l.ubicacion) + ')' : ''}${[l.masa && 'masa ' + l.masa, l.anchura && 'anchura ' + l.anchura, l.altura && 'altura ' + l.altura].filter(Boolean).map(x => ' · <b>' + esc(x) + '</b>').join('')}`))}` : '<p>No tiene limitaciones en el inventario.</p>');
+      if (focus === 'aforos') return head + (r.aforos.length ? ul(r.aforos.map(a => `PK ${esc(a.pk)} · aforo ${esc(String(a.tipo).toLowerCase())} ${a.año}: <b>${fmtN(a.imd)} veh/día</b>, ${fmtN(a.pesados_pct, 1)} % pesados`)) : '<p>No tiene estaciones de aforo.</p>');
+      return head + `<p>De ${esc(r.origen || '—')} a ${esc(r.final || '—')} · <b>${kmS(r.longitud_m / 1000)}</b> · zona ${esc(r.zona_conservacion || '—')}</p>` + ul([
+        `Anchura: ${agg(r.anchura, 'clase').map(([k, m]) => `${esc(k)} ${kmS(m / 1000)}`).join(' · ') || 'sin dato'}`,
+        `Pavimento: ${agg(r.pavimento, 'tipo').map(([k, m]) => `${esc(k)} ${kmS(m / 1000)}`).join(' · ') || 'sin dato'}`,
+        `IMD: ${imds.length ? (Math.min(...imds) === Math.max(...imds) ? fmtN(imds[0]) : `${fmtN(Math.min(...imds))} a ${fmtN(Math.max(...imds))}`) + ' veh/día' : 'sin dato'}`,
+        `Limitaciones: ${r.limitaciones.length ? r.limitaciones.map(l => `PK ${esc(l.pk.split('–')[0])}${l.masa ? ' ' + esc(l.masa) : ''}`).join(', ') : 'ninguna'}`,
+        `Estaciones de aforo: ${r.aforos.length || 'ninguna'}`]);
+    }
+    case 'consultar_pk': return `<p>${b(r.matricula + ' · PK ' + r.pk)} (${esc(r.denominacion || '')})</p>` + ul([
+      `Anchura: ${esc(r.anchura || 'sin dato')}`, `Pavimento: ${esc(r.pavimento || 'sin dato')}`,
+      `IMD: ${r.imd != null ? `${fmtN(r.imd)} veh/día (${fmtN(r.imd_pesados)} pesados, ${esc(r.categoria_pesados)})` : 'sin dato'}`,
+      r.limitaciones_a_menos_de_1km.length ? `Limitaciones a menos de 1 km: ${r.limitaciones_a_menos_de_1km.map(l => `PK ${esc(l.pk)} ${esc(l.motivo || '')}${l.masa ? ' (' + esc(l.masa) + ')' : ''}`).join('; ')}` : 'Sin limitaciones a menos de 1 km',
+      `Coordenadas: ${r.coordenadas.lat}, ${r.coordenadas.lng} · UTM 29N X ${fmtN(r.coordenadas.x_utm29)} Y ${fmtN(r.coordenadas.y_utm29)}`]);
+    case 'filtrar_tramos': {
+      const cl = input.capa === 'anchura' ? 'anchura de calzada' : input.capa === 'pavimento' ? 'pavimento' : (CAMPO[input.campo] || input.campo);
+      const unit = input.campo === 'masa' ? ' t' : ['anch', 'alt'].includes(input.campo) ? ' m' : '';
+      const cond = input.operador === '=' ? `${cl} ${valTxt(input.capa, input.campo, input.valor)}` : `${cl} ${OPS[input.operador] || input.operador} ${valTxt(input.capa, input.campo, input.valor)}${unit}`;
+      if (!r.tramos_encontrados) return `<p>No hay tramos con ${esc(cond)}${input.matricula ? ' en la ' + esc(normMat(input.matricula)) : ''}.</p>`;
+      const numeric = ['imd', 'imdp', 'masa', 'anch', 'alt'].includes(input.campo);
+      const rows = r.tramos.slice().sort((x, y) => numeric ? (['masa', 'anch', 'alt'].includes(input.campo) ? num(x.valor) - num(y.valor) : num(y.valor) - num(x.valor)) : 0);
+      const per = Object.entries(r.por_carretera_km);
+      return `<p>${pl(r.tramos_encontrados, 'tramo')} con ${esc(cond)} en ${pl(r.carreteras, 'carretera')}: <b>${kmS(r.longitud_total_km)}</b>. Los marco en el mapa.</p>` +
+        (r.tramos_encontrados <= 10 || numeric ? ul(rows.slice(0, 10).map(t => `${b(t.matricula)} PK ${esc(t.pk)}: ${esc(valTxt(input.capa, input.campo, t.valor))}`)) + more(r.tramos_encontrados, Math.min(10, rows.length))
+          : `<p>Por carretera:</p>${ul(per.slice(0, 10).map(([m, k]) => `${b(m)}: ${kmS(k)}`))}${more(per.length, 10)}`);
+    }
+    case 'estadisticas_red': {
+      if (r.km_carreteras != null) return `<p>La red provincial tiene <b>${pl(r.carreteras_provinciales, 'carretera')}</b> con <b>${kmS(r.km_carreteras)}</b>, y <b>${pl(r.caminos, 'camino')}</b> con <b>${kmS(r.km_caminos)}</b>.</p>`;
+      if (r.grupos) { const g = Object.entries(r.grupos).sort((x, y) => y[1].km - x[1].km);
+        return `<p>Red provincial (${kmS(r.total_km_red)}) por ${esc(String(input.agrupar_por).replace('_', ' '))}:</p>${ul(g.map(([k, v]) => `${b(k)}: ${kmS(v.km)} en ${pl(v.carreteras, 'carretera')}`))}`; }
+      const m = Object.entries(r.municipios).sort((x, y) => y[1].km_carreteras - x[1].km_carreteras);
+      return `<p>Municipios con más red provincial:</p>${ul(m.slice(0, 15).map(([k, v]) => `${b(k)}: ${kmS(v.km_carreteras)} en ${pl(v.carreteras, 'carretera')}${v.km_caminos ? ` + ${kmS(v.km_caminos)} de caminos` : ''}`))}${more(m.length, 15)}`;
+    }
+    case 'red_en_municipio': return `<p>En el término de ${b(r.municipio)} ${r.carreteras.length ? `hay <b>${kmS(r.km_carreteras)}</b> de red provincial en ${pl(r.carreteras.length, 'carretera')}:` : 'no hay carreteras provinciales.'}</p>` +
+      ul(r.carreteras.map(c => `${b(c.matricula)} · ${esc(c.denominacion || '')}: ${kmS(c.km_en_termino)}`)) +
+      (r.caminos.length ? `<p>Caminos provinciales: ${r.caminos.map(c => `${esc(c.matricula)} (${kmS(c.km_en_termino)})`).join(', ')}</p>` : '') +
+      (r.nucleos.length ? `<p class="ai-more">Núcleos: ${r.nucleos.map(esc).join(', ')}</p>` : '');
+    case 'punto_mas_cercano': return `<p>La carretera provincial más cercana es la ${b(r.matricula)} (${esc(r.denominacion || '')}): <b>PK ${esc(r.pk)}</b>, a ${fmtN(r.distancia_al_eje_m, 1)} m del eje${r.margen ? ', margen ' + esc(r.margen) : ''}.</p>`;
+    case 'mostrar_en_mapa': return `<p>Te muestro la ${b(r.matricula)} entre el PK ${esc(r.tramo.replace('–', ' y el '))} (${kmS(rangeLen(r.tramo) / 1000)}).</p>`;
+    case 'cambiar_tema': return `<p>He coloreado la red por <b>${esc(r.tema)}</b>. La leyenda tiene los km de cada clase.</p>`;
+    case 'capa_wms': return `<p>${input.activar ? 'He activado' : 'He quitado'} la capa <b>${esc(r.capa)}</b>${r.organismo ? ` (${esc(r.organismo)})` : ''}.</p>`;
+    case 'perfil_longitudinal': return `<p>Perfil de la ${b(r.matricula)}, PK ${esc(r.tramo)}:</p>` + ul([
+      `Cotas entre <b>${fmtN(r.cota_min_m)} y ${fmtN(r.cota_max_m)} m</b>; sube ${fmtN(r.subida_m)} m y baja ${fmtN(r.bajada_m)} m`,
+      `Pendiente máxima: <b>${fmtN(Math.abs(r.pendiente_max_pct), 1)} %</b> en el PK ${esc(r.en_pk)}`,
+      r.tramos_sobre_umbral.length ? `${pl(r.tramos_sobre_umbral.length, 'tramo')} por encima del ${fmtN(input.umbral_pendiente || 7)} %: ${r.tramos_sobre_umbral.slice(0, 6).map(s => `${esc(s.pk)} (${fmtN(s.pendiente_pct, 1)} %)`).join(', ')}${r.tramos_sobre_umbral.length > 6 ? '…' : ''}` : `Ningún tramo supera el ${fmtN(input.umbral_pendiente || 7)} %`]) +
+      '<p class="ai-more">El gráfico está abajo. El terreno es orientativo, no sirve como dato de proyecto.</p>';
+    case 'abrir_herramienta': return `<p>He abierto <b>${{ planos: 'la serie de planos', perfil: 'el perfil longitudinal', medicion: 'la medición' }[r.abierta]}</b> de la ${b(r.matricula)} (${esc(r.tramo === 'completa' ? 'completa' : 'PK ' + r.tramo)}${r.escala ? `, escala 1:${fmtN(r.escala)}` : ''}). Ajusta las opciones en el panel.</p>`;
+    case 'listar_limitaciones': return r.total ? `<p>${pl(r.total, 'limitación', 'limitaciones')}${input.matricula ? ' en la ' + esc(normMat(input.matricula)) : ' en la red provincial'}:</p>` +
+      ul(r.limitaciones.slice(0, 15).map(l => `${b(l.matricula)} PK ${esc(l.pk)}: ${esc(l.motivo || 'limitación')}${l.ubicacion ? ' (' + esc(l.ubicacion) + ')' : ''}${[l.masa && 'masa ' + l.masa, l.anchura && 'anchura ' + l.anchura, l.altura && 'altura ' + l.altura].filter(Boolean).map(x => ' · <b>' + esc(x) + '</b>').join('')}`)) + more(r.total, 15)
+      : `<p>No hay limitaciones${input.matricula ? ' en la ' + esc(normMat(input.matricula)) : ''} en el inventario.</p>`;
+    case 'ranking': {
+      const k = { longitud: x => kmS(x.longitud_m / 1000), imd: x => `${fmtN(x.imd_media)} veh/día de media`, pesados: x => `${fmtN(x.imd_pesados_media)} pesados/día de media` }[r.criterio];
+      return `<p>Carreteras provinciales con ${r.orden === 'menor' ? 'menos' : 'más'} ${{ longitud: 'longitud', imd: 'tráfico', pesados: 'tráfico pesado' }[r.criterio]}:</p><ol>${r.carreteras.map(x => `<li>${b(x.matricula)} · ${esc(x.denominacion || '')}: ${k(x)}</li>`).join('')}</ol>`;
+    }
+  }
+  return '<p>Hecho.</p>';
+}
 
 /* ================================================================
-   Conexión con el modelo
+   Modo básico: intérprete de preguntas con reglas fijas (sin IA)
    ================================================================ */
-async function callModel(messages) {
+const parseNum = s => { s = String(s).trim(); if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, ''); return +s.replace(',', '.'); };
+const HV = () => (DATA.caminos?.features || []).map(f => f.properties.mat);
+let MUNIS = null;
+function muniList() {
+  if (MUNIS) return MUNIS;
+  MUNIS = DATA.municipios.features.map(f => ({ n: f.properties.nombre, k: norm(f.properties.nombre) }))
+    .concat((DATA.nucleos?.features || []).map(f => ({ n: f.properties.mun, k: norm(f.properties.nombre), nucleo: f.properties.nombre })))
+    .filter(x => x.k.length > 2).sort((a, c) => c.k.length - a.k.length);
+  return MUNIS;
+}
+const WMS_KEYS = [
+  [/parcela|referencia catastral/, 'catparc'], [/edificac|construcc/, 'catcons'], [/catastr/, 'catastro'],
+  [/flujo preferente/, 'zfp'], [/deslindad/, 'dphdes'], [/dominio publico hidraulico|\bdph\b|zona de policia|cauces/, 'dph'],
+  [/inundac.*costera|costera/, 'zicost'], [/inundab.*\b(t ?=? ?)?10\b|10 anos/, 'zi10'], [/inundab.*500|500 anos/, 'zi500'], [/inundab|inundac/, 'zi100'],
+  [/red hidrografica|\brios\b|arroyos/, 'hred'], [/masas de agua|embalses/, 'hmasas'], [/humedales ramsar|ramsar/, 'ramsar'], [/humedal/, 'hhum'],
+  [/fallas|contactos geolog/, 'magnaf'], [/geolog|litolog|magna/, 'magna'], [/curvas de nivel|curvas/, 'curvas'], [/sombreado|relieve|\bmdt\b/, 'mdt'],
+  [/red natura|\blic\b|\bzepa\b|\bzec\b/, 'rn2000'], [/espacios? naturales?|\benp\b/, 'enp'], [/vias? pecuarias?|cana(da|les)/, 'vvpp'],
+  [/utilidad publica/, 'mup'], [/montes/, 'montes'], [/habitat/, 'hic'], [/incendio|fuego|quemad/, 'fuego'], [/biosfera/, 'biosfera'], [/geoparque/, 'geoparques'],
+  [/arqueolog/, 'zsa'], [/entornos? de proteccion/, 'bicent'], [/patrimonio|\bbic\b|bienes de interes/, 'bicpol'],
+  [/servidumbre de proteccion/, 'dpmtsp'], [/maritimo|\bdpmt\b|deslinde de costas|costas/, 'dpmt'],
+  [/clasificacion del suelo|urbanism|suelo urbano|planeamiento general/, 'siuclas'], [/sectores/, 'siusect']
+].filter(([, id]) => D.WMS_ALL.some(w => w.id === id));
+const THEME_KEYS = [[/pesados|categoria/, 'pesados'], [/\bimd\b|trafico|intensidad/, 'imd'], [/pavimento|firme/, 'pavimento'], [/anchura|ancho/, 'anchura'],
+  [/conservacion|zonas?/, 'conservacion'], [/limitacion/, 'limitaciones'], [/red viaria|normal|matricula/, 'red']];
+
+function entities(text) {
+  let q = ' ' + norm(text).replace(/[¿?¡!"“”]/g, ' ').replace(/\s+/g, ' ') + ' ';
+  const e = { q, mats: [], others: [], pks: [], nums: [] };
+  // coordenadas
+  let m = q.match(/(3[6-9][.,]\d{2,})\s*[,; ]\s*(-?[6-8][.,]\d{2,})/);
+  if (m) { e.lat = parseNum(m[1]); e.lng = parseNum(m[2]); if (e.lng > 0) e.lng = -e.lng; q = q.replace(m[0], ' '); }
+  m = q.match(/\b([1-7]\d{5}(?:[.,]\d+)?)\s*[,; ]\s*(4[0-3]\d{5}(?:[.,]\d+)?)\b/);
+  if (m) { e.x = parseNum(m[1]); e.y = parseNum(m[2]); q = q.replace(m[0], ' '); }
+  // escala 1:2000
+  m = q.match(/\b1\s*[:/]\s*(\d{1,2}(?:\.\d{3})|\d{3,5})\b|escala\s*(\d{3,5})/);
+  if (m) { e.escala = parseNum(m[1] || m[2]); q = q.replace(m[0], ' '); }
+  // matrículas
+  for (const x of q.matchAll(/\b(hu|hv)\s*-?\s*(\d{3,4})\b/g)) { e.mats.push(x[1].toUpperCase() + '-' + x[2]); q = q.replace(x[0], ' '); }
+  for (const x of q.matchAll(/\b(a|n|h)-?(\d{1,3})\b(?!\s*(?:km|m|%|t\b|veh|anos))/g)) if (x[0].includes('-') || /^[nh]/.test(x[1]) || /^a\d/.test(x[0])) { e.others.push(x[1].toUpperCase() + '-' + x[2]); q = q.replace(x[0], ' '); }
+  for (const x of q.matchAll(/\b(?:la|el|carretera|ctra\.?|camino)\s+(\d{4})\b/g)) {
+    if (roadExists('HU-' + x[1])) { e.mats.push('HU-' + x[1]); q = q.replace(x[0], ' '); } else if (HV().includes('HV-' + x[1])) { e.mats.push('HV-' + x[1]); q = q.replace(x[0], ' '); } }
+  // PK
+  for (const x of q.matchAll(/\b(\d{1,3})\s*\+\s*(\d{1,3})\b/g)) { e.pks.push(+x[1] * 1000 + +x[2]); q = q.replace(x[0], ' '); }
+  for (const x of q.matchAll(/\b(?:pk|p\.k\.?|km|kilometro|punto kilometrico)\s*(\d{1,3})(?:[.,](\d{1,3}))?\b(?!\s*(?:km|kilometros))/g)) { e.pks.push(Math.round(parseFloat(x[1] + '.' + (x[2] || '0')) * 1000)); q = q.replace(x[0], ' '); }
+  // comparaciones
+  const CMP = [[/(?:mas de|mayor(?:es)? (?:que|de|a)|superior(?:es)? a|por encima de|que superen?|supera(?:n|ndo)?|>=?)\s*(\d[\d.,]*)/, '>'],
+    [/(?:menos de|menor(?:es)? (?:que|de|a)|inferior(?:es)? a|por debajo de|<=?|no supera(?:n)?)\s*(\d[\d.,]*)/, '<'],
+    [/(?:al menos|como minimo|minimo de)\s*(\d[\d.,]*)/, '>='], [/(?:como maximo|maximo de|hasta)\s*(\d[\d.,]*)/, '<=']];
+  for (const [rx, op] of CMP) { const c = q.match(rx); if (c) { e.cmp = { op, v: parseNum(c[1]) }; break; } }
+  for (const x of q.matchAll(/\b\d[\d.,]*\b/g)) e.nums.push(parseNum(x[0]));
+  // municipio o núcleo
+  for (const mu of muniList()) if (new RegExp(`(^|[^a-z])${mu.k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z]|$)`).test(q)) { e.muni = mu.n; e.nucleo = mu.nucleo; break; }
+  e.rest = q;
+  return e;
+}
+const has = (q, rx) => rx.test(q);
+let CTX = null;
+
+function parse(text) {
+  const e = entities(text), q = e.q;
+  let mat = e.mats.find(m => m.startsWith('HU-')); const hv = e.mats.find(m => m.startsWith('HV-'));
+  // seguimiento: "¿y el tráfico?", "¿y sus limitaciones?" → misma carretera que la pregunta anterior
+  if (!mat && !hv && !e.muni && CTX && CTX.input && CTX.input.matricula && /^\s*(y|e|tambien|y su|y sus|su|sus|de esa|de esta)\b|\b(su|sus|esa carretera|esta carretera|ahi)\b/.test(q)) mat = CTX.input.matricula;
+  const range = e.pks.length >= 2 ? { pk_inicio: Math.min(e.pks[0], e.pks[1]), pk_fin: Math.max(e.pks[0], e.pks[1]) } : {};
+  const R = (tool, input, focus, conf = 'alta') => ({ tool, input, focus, conf });
+  if (/^\s*(hola|buenas|ayuda|que (puedes|sabes) hacer|como funciona|que preguntas)/.test(q)) return R('ayuda', {});
+  if (e.lat != null) return R('punto_mas_cercano', { lat: e.lat, lng: e.lng });
+  if (e.x != null) return R('punto_mas_cercano', { x_utm: e.x, y_utm: e.y });
+  // capas WMS
+  const off = has(q, /\b(quita|desactiva|oculta|apaga|elimina|sin la capa)/);
+  if (has(q, /\b(activa|muestra|muestrame|pon|ponme|ensena|ensename|ver|veo|carga|superpon|anade|quita|desactiva|oculta|apaga|capa)/)) {
+    const w = WMS_KEYS.find(([rx]) => rx.test(q)); if (w) return R('capa_wms', { id: w[1], activar: !off });
+  }
+  // tema del mapa
+  if (has(q, /colorea|\btema\b|estilo|pinta|ver la red por|cambia el mapa|(pon|ponme|muestra|ensena|ver) (el )?mapa (de|por)/)) {
+    const t = THEME_KEYS.find(([rx]) => rx.test(q)); if (t) return R('cambiar_tema', { tema: t[1] });
+  }
+  // herramientas
+  if (has(q, /perfil|pendiente|desnivel|\bcotas?\b|rampa|altimetr/) && mat) return R('perfil_longitudinal', { matricula: mat, ...range, ...(e.cmp && has(q, /%|por ciento|pendiente/) ? { umbral_pendiente: e.cmp.v } : {}) });
+  if (has(q, /\bplanos?\b|imprim|serie de planos|\bpdf\b/) && mat) return R('abrir_herramienta', { herramienta: 'planos', matricula: mat, ...range, ...(e.escala ? { escala: e.escala } : {}) });
+  if (has(q, /medicion|mediciones|presupuest|\bmedir\b/) && mat) return R('abrir_herramienta', { herramienta: 'medicion', matricula: mat, ...range });
+  // rankings
+  const topN = (q.match(/\b(\d{1,2}) (carreteras|primeras|mas|mayores|menores)/) || [])[1];
+  const N = topN ? { n: +topN } : {};
+  if (has(q, /mas larga|mas largas|mayor longitud|mas km/) && !mat) return R('ranking', { criterio: 'longitud', orden: 'mayor', ...N });
+  if (has(q, /mas corta|mas cortas|menor longitud/) && !mat) return R('ranking', { criterio: 'longitud', orden: 'menor', ...N });
+  if (has(q, /(mas|mayor|menos|menor) (trafico|transitad|imd|intensidad)|mas vehiculos/) && !mat && !e.cmp) return R('ranking', { criterio: has(q, /pesados|camiones/) ? 'pesados' : 'imd', orden: has(q, /menos|menor/) ? 'menor' : 'mayor', ...N });
+  if (has(q, /(mas|mayor) (trafico )?(de )?(pesados|camiones)/) && !mat && !e.cmp) return R('ranking', { criterio: 'pesados', orden: 'mayor', ...N });
+  // limitaciones
+  const isLim = has(q, /limitac|puente|galibo|estrechamiento|tonelad|\bpeso\b|\bmasa\b|altura maxima/) || (e.cmp && has(q, /\d\s*t\b|toneladas/));
+  if (isLim && e.cmp) {
+    const campo = has(q, /altura|galibo/) ? 'alt' : has(q, /anchura|ancho/) && !has(q, /peso|masa|tonel/) ? 'anch' : 'masa';
+    return R('filtrar_tramos', { capa: 'limitaciones', campo, operador: e.cmp.op, valor: e.cmp.v, ...(mat ? { matricula: mat } : {}) });
+  }
+  if (isLim) return mat ? R('ficha_carretera', { matricula: mat }, 'limitaciones') : R('listar_limitaciones', {});
+  // tráfico con condición
+  const isTraf = has(q, /\bimd\b|trafico|vehiculos|veh\/?dia|intensidad|coches|pesados|camiones/);
+  if (isTraf && e.cmp) return R('filtrar_tramos', { capa: 'trafico', campo: has(q, /pesados|camiones|imdp/) ? 'imdp' : 'imd', operador: e.cmp.op, valor: e.cmp.v, ...(mat ? { matricula: mat } : {}) });
+  const cat = q.match(/\b(t2|t31|t32|t41|t42)\b/);
+  if (cat) return R('filtrar_tramos', { capa: 'trafico', campo: 'cat', operador: '=', valor: cat[1].toUpperCase(), ...(mat ? { matricula: mat } : {}) });
+  // agrupaciones y totales
+  const grp = has(q, /por zonas?/) ? 'zona' : has(q, /por (tipo de )?(pavimento|firme)/) ? 'pavimento' : has(q, /por anchuras?|por anchos?/) ? 'anchura'
+    : has(q, /por (intervalo de )?(imd|trafico|intensidad)/) ? 'intervalo_imd' : has(q, /por categoria|por (trafico )?pesados/) ? 'categoria_pesados' : has(q, /por municipios?|por terminos?|cada municipio/) ? 'municipio' : null;
+  const isStat = has(q, /cuant[oa]s? (km|kilometros|carreteras|caminos|red)|longitud total|total de (la )?red|resumen|estadistic|km de (la )?red|kilometros de (la )?red|cuanta red|tamano de la red/);
+  if ((grp || isStat) && !mat) {
+    if (e.muni && !grp) return R('red_en_municipio', { municipio: e.muni });
+    return R('estadisticas_red', { agrupar_por: grp || 'total' });
+  }
+  // anchura / pavimento / zona en toda la red
+  if (has(q, /anchura|ancho|estrech|anchas/) && !mat) {
+    const v = has(q, /menos de 5|<\s*5|estrech|menor(es)? de 5/) ? '<5' : has(q, /mas de 7|>\s*7|anchas|mayor(es)? de 7/) ? '>7' : has(q, /5\s*(y|a|-)\s*7/) ? '5-7' : null;
+    return v ? R('filtrar_tramos', { capa: 'anchura', campo: 'v', operador: '=', valor: v }) : R('estadisticas_red', { agrupar_por: 'anchura' });
+  }
+  if (has(q, /pavimento|firme|riego|aglomerado|tratamiento superficial|mezcla bituminosa/) && !mat) {
+    const v = has(q, /riego|tratamiento superficial/) ? 'R' : has(q, /aglomerado|mezcla bituminosa/) ? 'A' : null;
+    return v ? R('filtrar_tramos', { capa: 'pavimento', campo: 'v', operador: '=', valor: v }) : R('estadisticas_red', { agrupar_por: 'pavimento' });
+  }
+  const zona = q.match(/zona (norte|sur)/);
+  if (zona && !mat) return R('filtrar_tramos', { capa: 'carreteras', campo: 'zona', operador: '=', valor: zona[1].toUpperCase() });
+  // una carretera concreta
+  if (mat) {
+    if (e.pks.length === 1) return R('consultar_pk', { matricula: mat, pk: e.pks[0] });
+    if (e.pks.length >= 2) return R('mostrar_en_mapa', { matricula: mat, ...range });
+    const focus = has(q, /aforo|estacion/) ? 'aforos' : has(q, /cuanto mide|longitud|lo largo|que largo|cuantos (km|kilometros) (tiene|mide)/) ? 'longitud'
+      : has(q, /\bimd\b|trafico|vehiculos|intensidad|pesados/) ? 'trafico' : has(q, /anchura|ancho/) ? 'anchura' : has(q, /pavimento|firme/) ? 'pavimento'
+      : has(q, /de donde|a donde|recorrido|empieza|termina|origen|final|une|va de/) ? 'recorrido' : null;
+    if (e.mats.filter(m => m.startsWith('HU-')).length > 1) return { multi: e.mats.filter(m => m.startsWith('HU-')).slice(0, 4).map(m => R('ficha_carretera', { matricula: m, mostrar_en_mapa: false }, focus)) };
+    return R('ficha_carretera', { matricula: mat }, focus);
+  }
+  if (hv || e.others.length) return R('buscar', { texto: hv || e.others[0] });
+  if (e.nucleo && has(q, /carretera|camino|acceso/)) return R('buscar', { texto: e.nucleo });
+  if (e.muni) return R('red_en_municipio', { municipio: e.muni });
+  // preguntas de seguimiento: "¿y la HU-3105?", "¿y en el 5+200?", "¿y en Almonte?"
+  if (CTX && (e.pks.length || e.mats.length)) {
+    const inp = { ...CTX.input };
+    if (e.pks.length === 1 && inp.matricula) return R('consultar_pk', { matricula: inp.matricula, pk: e.pks[0] }, null, 'media');
+  }
+  // búsqueda libre por nombre (p. ej. "carretera de El Rocío")
+  const words = e.rest.replace(/\b(la|el|los|las|de|del|a|al|en|y|que|carretera|carreteras|camino|caminos|donde|esta|hay|busca|buscar|cual|es|ir|por|para|me|muestra|ensename|llevame)\b/g, ' ').trim();
+  if (words.length >= 3) return R('buscar', { texto: words }, null, 'baja');
+  return null;
+}
+/* seguimiento con matrícula: reutiliza la última intención con la nueva carretera */
+function followUp(p, text) {
+  if (!CTX || !p) return p;
+  const e = entities(text);
+  if (/^\s*(y|e|tambien|lo mismo|igual)\b/.test(norm(text)) || norm(text).split(' ').length <= 4) {
+    const mat = e.mats.find(m => m.startsWith('HU-'));
+    if (mat && p.tool === 'ficha_carretera' && !p.focus && CTX.input.matricula && !['ficha_carretera'].includes(CTX.tool))
+      return { ...CTX, input: { ...CTX.input, matricula: mat } };
+    if (mat && p.tool === 'ficha_carretera' && !p.focus && CTX.tool === 'ficha_carretera') return { ...p, focus: CTX.focus };
+    if (e.muni && p.tool === 'red_en_municipio') return p;
+  }
+  return p;
+}
+
+/* ================================================================
+   IA de Chrome (Gemini Nano, Prompt API). Solo interpreta la pregunta:
+   devuelve qué función usar y con qué datos. La respuesta la redactan las plantillas.
+   ================================================================ */
+const NANO_OPTS = { expectedInputs: [{ type: 'text', languages: ['es'] }], expectedOutputs: [{ type: 'text', languages: ['es'] }] };
+const NANO_FUNCS = ['buscar', 'ficha_carretera', 'consultar_pk', 'filtrar_tramos', 'estadisticas_red', 'red_en_municipio', 'punto_mas_cercano', 'mostrar_en_mapa', 'cambiar_tema', 'capa_wms', 'perfil_longitudinal', 'abrir_herramienta', 'listar_limitaciones', 'ranking'];
+const NANO_SCHEMA = { type: 'object', required: ['funcion'], properties: {
+  funcion: { type: 'string', enum: NANO_FUNCS.concat(['ninguna']) }, matricula: { type: 'string' }, pk: { type: 'string' }, pk_inicio: { type: 'string' }, pk_fin: { type: 'string' },
+  municipio: { type: 'string' }, texto: { type: 'string' }, capa: { type: 'string', enum: Object.keys(LAYERS) }, campo: { type: 'string' },
+  operador: { type: 'string', enum: ['=', '!=', '>', '>=', '<', '<=', 'contiene'] }, valor: { type: 'string' },
+  agrupar_por: { type: 'string', enum: ['total', 'zona', 'pavimento', 'anchura', 'intervalo_imd', 'categoria_pesados', 'municipio'] },
+  criterio: { type: 'string', enum: ['longitud', 'imd', 'pesados'] }, orden: { type: 'string', enum: ['mayor', 'menor'] },
+  tema: { type: 'string', enum: Object.keys(D.STYLE) }, id: { type: 'string', enum: D.WMS_ALL.map(w => w.id) }, activar: { type: 'boolean' },
+  herramienta: { type: 'string', enum: ['planos', 'perfil', 'medicion'] }, escala: { type: 'number' }, enfoque: { type: 'string', enum: ['general', 'longitud', 'recorrido', 'trafico', 'anchura', 'pavimento', 'limitaciones', 'aforos'] } } };
+const NANO_SYS = `Interpretas preguntas sobre la red de carreteras provinciales de Huelva y eliges UNA función del visor. Contesta solo con JSON.
+Funciones:
+- buscar {texto}: buscar carretera, camino, municipio o núcleo por nombre.
+- ficha_carretera {matricula, enfoque}: datos de una carretera HU- (enfoque: general, longitud, recorrido, trafico, anchura, pavimento, limitaciones, aforos).
+- consultar_pk {matricula, pk}: qué hay en un PK (formato 12+300).
+- filtrar_tramos {capa, campo, operador, valor, matricula?}: tramos que cumplen una condición. Capas y campos: trafico(imd, imdp, cat), anchura(v: '<5','5-7','>7'), pavimento(v: 'A' aglomerado, 'R' riego), limitaciones(masa, anch, alt), carreteras(zona: NORTE/SUR).
+- estadisticas_red {agrupar_por}: km de red total o por zona, pavimento, anchura, intervalo_imd, categoria_pesados, municipio.
+- red_en_municipio {municipio}: carreteras de un término municipal.
+- punto_mas_cercano {lat, lng}: carretera más cercana a unas coordenadas.
+- mostrar_en_mapa {matricula, pk_inicio?, pk_fin?}: ver una carretera o tramo.
+- cambiar_tema {tema}: colorear la red (${Object.keys(D.STYLE).join(', ')}).
+- capa_wms {id, activar}: capas externas (${D.WMS_ALL.map(w => `${w.id}=${w.label}`).join('; ')}).
+- perfil_longitudinal {matricula, pk_inicio?, pk_fin?}: perfil, cotas y pendientes.
+- abrir_herramienta {herramienta: planos|perfil|medicion, matricula, pk_inicio?, pk_fin?, escala?}.
+- listar_limitaciones {matricula?}: puentes y gálibos limitados.
+- ranking {criterio: longitud|imd|pesados, orden: mayor|menor}.
+- ninguna: si la pregunta no trata de la red o no se puede responder con estas funciones.
+Ejemplos:
+"¿qué carreteras tienen más de 3000 coches al día?" → {"funcion":"filtrar_tramos","capa":"trafico","campo":"imd","operador":">","valor":"3000"}
+"dime el recorrido de la HU-3110" → {"funcion":"ficha_carretera","matricula":"HU-3110","enfoque":"recorrido"}
+"¿cuál es la provincial con más camiones?" → {"funcion":"ranking","criterio":"pesados","orden":"mayor"}
+"enséñame la red natura" → {"funcion":"capa_wms","id":"rn2000","activar":true}
+"¿qué tal tiempo hace?" → {"funcion":"ninguna"}`;
+const NANO = {
+  base: null, creating: null,
+  async status() {
+    try { if (typeof LanguageModel === 'undefined') return 'unavailable'; return await LanguageModel.availability(NANO_OPTS); } catch { return 'unavailable'; }
+  },
+  async ready(onProgress) {
+    if (this.base) return this.base;
+    if (!this.creating) this.creating = LanguageModel.create({ ...NANO_OPTS, initialPrompts: [{ role: 'system', content: NANO_SYS }],
+      monitor(m) { m.addEventListener('downloadprogress', e => onProgress && onProgress(e.loaded)); } })
+      .then(s => (this.base = s)).finally(() => { this.creating = null; });
+    return this.creating;
+  },
+  async interpret(text, onProgress) {
+    const base = await this.ready(onProgress), s = base.clone ? await base.clone() : base;
+    let out;
+    try { out = await s.prompt(text, { responseConstraint: NANO_SCHEMA }); } finally { if (s !== base && s.destroy) s.destroy(); }
+    let j; try { j = JSON.parse(String(out).replace(/^```json|```$/g, '').trim()); } catch { return null; }
+    if (!j || !j.funcion || j.funcion === 'ninguna' || !NANO_FUNCS.includes(j.funcion)) return null;
+    const { funcion, enfoque, ...input } = j;
+    Object.keys(input).forEach(k => (input[k] === '' || input[k] == null) && delete input[k]);
+    // completa con lo que se lee en la propia pregunta (más fiable que el modelo para matrículas y PK)
+    const e = entities(text), m = e.mats.find(x => x.startsWith('HU-'));
+    if (m && ['ficha_carretera', 'consultar_pk', 'mostrar_en_mapa', 'perfil_longitudinal', 'abrir_herramienta'].includes(funcion)) input.matricula = m;
+    if (funcion === 'consultar_pk' && e.pks.length) input.pk = e.pks[0];
+    if (input.matricula) input.matricula = normMat(input.matricula);
+    if (funcion === 'red_en_municipio' && e.muni) input.municipio = e.muni;
+    if (funcion === 'capa_wms' && input.activar == null) input.activar = true;
+    return { tool: funcion, input, focus: enfoque && enfoque !== 'general' ? enfoque : null, conf: 'ia' };
+  }
+};
+
+/* ================================================================
+   Claude (opcional): el modelo redacta la respuesta con las funciones
+   ================================================================ */
+const SYSTEM = () => `Eres el asistente del visor de la red de carreteras y caminos de la Diputación Provincial de Huelva. Respondes en español, de forma breve y concreta, a técnicos del Servicio de Carreteras.
+Reglas:
+- Toda cifra (longitudes, PK, IMD, anchuras, limitaciones, cotas…) debe salir de una función. Nunca inventes ni estimes datos. Si un dato no está en el visor, dilo.
+- Los PK se escriben como 12+300. Indica de qué capa sale la respuesta.
+- La anchura del inventario es por clases (<5, 5–7, >7 m). El terreno del perfil es orientativo.
+- Usa el mapa: resalta o encuadra lo que respondes. No puedes modificar datos.
+- Formato: párrafos cortos y listas con guiones.
+Fecha de hoy: ${new Date().toLocaleDateString('es-ES')}.`;
+async function callClaude(messages) {
   const u = user();
-  const body = { model: u.model || CFG.model, max_tokens: 1600, system: SYSTEM(), messages,
-    tools: TOOLS.map(t => ({ name: t.name, description: t.description, input_schema: t.input_schema })) };
+  const body = { model: u.model || CFG.model, max_tokens: 1600, system: SYSTEM(), messages, tools: TOOLS.map(t => ({ name: t.name, description: t.description, input_schema: t.input_schema })) };
   let res;
-  if (CFG.proxy) {
-    res = await fetch(CFG.proxy, { method: 'POST', headers: { 'content-type': 'application/json', ...(u.code || CFG.accessCode ? { 'x-visor-code': u.code || CFG.accessCode } : {}) }, body: JSON.stringify(body) });
-  } else if (u.key) {
-    res = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', body: JSON.stringify(body),
-      headers: { 'content-type': 'application/json', 'x-api-key': u.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' } });
-  } else throw Object.assign(new Error('El asistente no está configurado.'), { setup: true });
+  if (CFG.proxy) res = await fetch(CFG.proxy, { method: 'POST', headers: { 'content-type': 'application/json', ...(u.code ? { 'x-visor-code': u.code } : {}) }, body: JSON.stringify(body) });
+  else if (u.key) res = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json', 'x-api-key': u.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' } });
+  else throw Object.assign(new Error('Claude no está configurado: añade una clave o un intermediario en Ajustes.'), { setup: true });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((j.error && (j.error.message || j.error)) || `Error ${res.status} del servicio de IA`);
   return j;
@@ -264,24 +612,34 @@ async function callModel(messages) {
    Interfaz
    ================================================================ */
 const root = document.createElement('aside');
-root.id = 'ai'; root.hidden = true; root.setAttribute('aria-label', 'Asistente de IA');
-root.innerHTML = `<div class="ai-head"><b>Asistente</b><span class="ai-badge">IA</span><span class="ai-sp"></span>
+root.id = 'ai'; root.hidden = true; root.setAttribute('aria-label', 'Asistente');
+root.innerHTML = `<div class="ai-head"><b>Asistente</b><span id="ai-mode"></span><span class="ai-sp"></span>
   <button class="icon-btn" id="ai-new" title="Nueva conversación" aria-label="Nueva conversación"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
   <button class="icon-btn" id="ai-set" title="Ajustes" aria-label="Ajustes del asistente"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg></button>
   <button class="icon-btn" id="ai-close" aria-label="Cerrar asistente"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
   <div class="ai-body" id="ai-body"></div>
   <form class="ai-foot" id="ai-form"><textarea id="ai-in" rows="1" placeholder="Pregunta sobre la red, un PK, un municipio…" aria-label="Pregunta"></textarea>
   <button class="ai-send" aria-label="Enviar"><svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button></form>
-  <div class="ai-note">Respuestas generadas por IA con los datos del visor. Compruébalas antes de usarlas en un expediente.</div>`;
+  <div class="ai-note" id="ai-note"></div>`;
 document.body.appendChild(root);
 const fab = document.createElement('button');
-fab.className = 'fab'; fab.id = 'b-ai'; fab.title = 'Asistente de IA'; fab.setAttribute('aria-label', 'Asistente de IA');
+fab.className = 'fab'; fab.id = 'b-ai'; fab.title = 'Asistente'; fab.setAttribute('aria-label', 'Asistente');
 fab.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M18 15l.8 2.2 2.2.8-2.2.8L18 21l-.8-2.2-2.2-.8 2.2-.8z"/></svg>';
 $('#tools').insertBefore(fab, $('#b-layers'));
 
 const body = $('#ai-body'), inp = $('#ai-in');
-let HIST = [], busy = false;
-const SUG = ['¿Cuántos km de red provincial hay por zona de conservación?', '¿Qué tramos tienen más de 2.000 vehículos al día?', 'Llévame al PK 12+300 de la HU-4103', '¿Qué carreteras pasan por Almonte?', '¿Hay puentes limitados a menos de 20 t?', 'Perfil longitudinal de la HU-3110'];
+let VIEW = [], HIST = [], busy = false, nanoState = 'unknown';
+const engine = () => user().engine || 'auto';
+const SUG = ['km de red por zona de conservación', 'Tramos con más de 2.000 vehículos al día', 'PK 12+300 de la HU-4103', 'Carreteras de Almonte', 'Puentes de menos de 20 t', 'La carretera más larga', 'Perfil de la HU-3110', 'Activa las zonas inundables'];
+const HELP = `<p>Respondo <b>solo con los datos del visor</b>. Puedo:</p><ul>
+  <li>Dar la ficha de una carretera: <i>HU-3110</i>, <i>recorrido de la HU-5101</i>, <i>tráfico de la HU-3105</i>, <i>limitaciones de la HU-7100</i></li>
+  <li>Decir qué hay en un PK: <i>PK 12+300 de la HU-4103</i></li>
+  <li>Filtrar tramos: <i>IMD mayor de 2000</i>, <i>pesados de más de 100</i>, <i>anchura menor de 5</i>, <i>firme de riego</i>, <i>puentes de menos de 20 t</i>, <i>categoría T2</i></li>
+  <li>Totales y repartos: <i>km de red</i>, <i>por zona</i>, <i>por pavimento</i>, <i>por municipio</i>, <i>la más larga</i>, <i>la de más tráfico</i></li>
+  <li>Municipios: <i>carreteras de Aracena</i></li>
+  <li>Coordenadas: <i>37.25, -6.95</i> o UTM <i>684622 4131487</i></li>
+  <li>Mapa: <i>colorea por IMD</i>, <i>activa catastro</i>, <i>quita la red natura</i></li>
+  <li>Herramientas: <i>perfil de la HU-3110</i>, <i>planos de la HU-5101 a 1:2000</i>, <i>medición de la HU-3101 del 2+000 al 4+500</i></li></ul>`;
 
 function md(t) {
   const lines = esc(t).split('\n'); let html = '', list = null;
@@ -292,79 +650,142 @@ function md(t) {
     if (list) { html += `</${list}>`; list = null; }
     if (l.trim()) html += `<p>${inline(l.replace(/^#+\s*/, ''))}</p>`;
   }
-  if (list) html += `</${list}>`;
-  return html;
+  return html + (list ? `</${list}>` : '');
+}
+async function refreshMode() {
+  nanoState = engine() === 'auto' ? (nanoState === 'unavailable' ? 'unavailable' : await NANO.status()) : 'off';
+  badge();
+}
+function badge() {
+  const en = engine(), badge = $('#ai-mode');
+  if (en === 'claude') { badge.className = 'ai-badge'; badge.textContent = 'Claude'; }
+  else if (en === 'auto' && nanoState !== 'unavailable') { badge.className = 'ai-nano'; badge.textContent = 'IA de Chrome · en tu equipo'; }
+  else { badge.className = 'ai-basic'; badge.textContent = 'Modo básico'; }
+  $('#ai-note').textContent = en === 'claude' ? 'Respuestas generadas por IA (Claude) con los datos del visor. Compruébalas antes de usarlas en un expediente.'
+    : en === 'auto' && nanoState !== 'unavailable' ? 'Las respuestas salen solo de los datos del visor. La IA de Chrome, en este equipo, solo interpreta la pregunta.'
+    : 'Las respuestas salen solo de los datos del visor. Modo básico: entiende las preguntas habituales, sin IA.';
 }
 function welcome() {
-  body.innerHTML = `<div class="ai-hello"><p>Puedo consultar el inventario de la red, situar PK y municipios, filtrar tramos, sacar estadísticas y abrir las herramientas de planos, perfil y medición. Lo que encuentre te lo muestro en el mapa.</p>
-    <div class="ai-sug">${SUG.map(s => `<button type="button">${esc(s)}</button>`).join('')}</div></div>`;
-  body.querySelectorAll('.ai-sug button').forEach(b => (b.onclick = () => ask(b.textContent)));
+  const en = engine();
+  const st = en === 'claude' ? '' : en === 'basico' ? '<p class="ai-more">Modo básico: entiendo las preguntas habituales con reglas fijas.</p>'
+    : nanoState === 'available' ? '<p class="ai-more">Las preguntas habituales las resuelvo al instante; las demás las interpreta la IA de Chrome en este equipo (gratis, sin enviar datos fuera).</p>'
+    : nanoState === 'downloadable' || nanoState === 'downloading' ? '<p class="ai-more">La IA de Chrome se descargará la primera vez que la necesite (solo una vez). Mientras, resuelvo las preguntas habituales.</p>'
+    : '<p class="ai-more">Este navegador no tiene la IA de Chrome (solo existe en Chrome de ordenador). Entiendo las preguntas habituales con reglas fijas.</p>';
+  body.innerHTML = `<div class="ai-hello"><p>Respondo con los datos del visor y te lo muestro en el mapa.</p>${st}
+    <div class="ai-sug">${SUG.map(s => `<button type="button">${esc(s)}</button>`).join('')}</div>
+    <p style="margin-top:10px"><button type="button" class="ai-link" data-ai-help>¿Qué puedo preguntar?</button></p></div>`;
 }
 function settings() {
-  const u = user();
-  body.innerHTML = `<form class="ed-form ai-cfg" id="ai-cfg"><h4>Conexión con el servicio de IA</h4>
-    ${CFG.proxy ? `<p class="lg-note">Este visor usa el intermediario de la Diputación (<code>${esc(CFG.proxy)}</code>); la clave del servicio no está en el navegador.</p>
-      <label class="ef"><span>Código de acceso</span><input id="ai-code" type="password" value="${esc(u.code)}" autocomplete="off"></label>` :
-    `<p class="lg-note">No hay intermediario configurado. Como administrador puedes usar tu propia clave de la API de Anthropic: se guarda <b>solo en este navegador</b> y viaja directamente a Anthropic. No la pongas en equipos compartidos. Para el uso por el personal, configura el intermediario (ver README).</p>
-      <label class="ef"><span>Clave de API</span><input id="ai-key" type="password" value="${esc(u.key)}" placeholder="sk-ant-…" autocomplete="off"></label>`}
-    <label class="ef"><span>Modelo</span><select id="ai-model">${MODELS.map(([v, l]) => `<option value="${v}" ${v === u.model ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-    <div class="actions"><button class="btn primary">Guardar</button>${u.key ? '<button class="btn" type="button" id="ai-forget">Borrar clave</button>' : ''}<button class="btn" type="button" id="ai-back">Volver</button></div></form>`;
-  $('#ai-cfg').onsubmit = e => { e.preventDefault(); LS.set('dph-ai', { ...u, model: $('#ai-model').value, ...(CFG.proxy ? { code: $('#ai-code').value.trim() } : { key: $('#ai-key').value.trim() }) }); D.toast('Ajustes guardados'); HIST.length ? redraw() : welcome(); };
-  $('#ai-back').onclick = () => (HIST.length ? redraw() : welcome());
-  const f = $('#ai-forget'); if (f) f.onclick = () => { LS.set('dph-ai', { ...u, key: '' }); settings(); };
+  const u = user(), en = engine();
+  const opt = (v, t, d) => `<label class="ai-eng${en === v ? ' on' : ''}"><input type="radio" name="ai-eng" value="${v}" ${en === v ? 'checked' : ''}><span><b>${t}</b><small>${d}</small></span></label>`;
+  body.innerHTML = `<form class="ed-form ai-cfg" id="ai-cfg"><h4>Motor del asistente</h4>
+    ${opt('auto', 'Automático (recomendado)', 'Reglas fijas para las preguntas habituales y, si este Chrome la tiene, la IA del navegador para el resto. Gratis y sin enviar datos fuera.')}
+    ${opt('basico', 'Solo modo básico', 'Sin IA. Entiende las preguntas habituales. Instantáneo, en cualquier dispositivo.')}
+    ${opt('claude', 'Claude (Anthropic)', 'Máxima calidad en preguntas complejas. Necesita clave o intermediario; coste por consulta.')}
+    <p class="ai-st">${nanoState === 'available' ? '✓ Este equipo tiene la IA de Chrome lista.' : nanoState === 'downloadable' || nanoState === 'downloading' ? 'Este equipo puede usar la IA de Chrome; se descargará la primera vez.' : 'Este navegador no tiene la IA de Chrome (necesita Chrome de ordenador reciente).'}</p>
+    <div id="ai-claude" ${en === 'claude' ? '' : 'hidden'}>
+    ${CFG.proxy ? `<label class="ef"><span>Código de acceso</span><input id="ai-code" type="password" value="${esc(u.code)}" autocomplete="off"></label>`
+      : `<label class="ef"><span>Clave de API de Anthropic</span><input id="ai-key" type="password" value="${esc(u.key)}" placeholder="sk-ant-…" autocomplete="off"></label><p class="lg-note">Se guarda solo en este navegador. No la pongas en equipos compartidos.</p>`}
+    <label class="ef"><span>Modelo</span><select id="ai-model">${MODELS.map(([v, l]) => `<option value="${v}" ${v === u.model ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+    <div class="actions"><button class="btn primary">Guardar</button><button class="btn" type="button" id="ai-back">Volver</button></div></form>`;
+  body.querySelectorAll('input[name=ai-eng]').forEach(r => (r.onchange = () => { $('#ai-claude').hidden = r.value !== 'claude' || !r.checked; body.querySelectorAll('.ai-eng').forEach(l => l.classList.toggle('on', l.contains(body.querySelector('input[name=ai-eng]:checked')))); }));
+  $('#ai-cfg').onsubmit = async e => {
+    e.preventDefault();
+    const val = body.querySelector('input[name=ai-eng]:checked').value;
+    LS.set('dph-ai', { ...u, engine: val, model: $('#ai-model').value, ...(CFG.proxy ? { code: ($('#ai-code') || { value: u.code }).value.trim() } : { key: ($('#ai-key') || { value: u.key }).value.trim() }) });
+    D.toast('Ajustes guardados'); await refreshMode(); VIEW.length ? redraw() : welcome();
+  };
+  $('#ai-back').onclick = () => (VIEW.length ? redraw() : welcome());
 }
-/* conversación visible: lista de {role, html} */
-let VIEW = [];
 function redraw() {
-  body.innerHTML = VIEW.map(v => v.role === 'user' ? `<div class="ai-u">${esc(v.text)}</div>` : `<div class="ai-a">${v.chips && v.chips.length ? `<div class="ai-tl">${v.chips.map(c => `<span class="${c.err ? 'err' : ''}">${esc(c.t)}</span>`).join('')}</div>` : ''}${v.html || ''}</div>`).join('');
+  body.innerHTML = VIEW.map(v => v.role === 'user' ? `<div class="ai-u">${esc(v.text)}</div>`
+    : `<div class="ai-a">${v.chips && v.chips.length ? `<div class="ai-tl">${v.chips.map(c => `<span class="${c.err ? 'err' : ''}">${esc(c.t)}</span>`).join('')}</div>` : ''}${v.html || ''}${v.meta ? `<div class="ai-meta">${v.meta}</div>` : ''}</div>`).join('');
   body.scrollTop = body.scrollHeight;
+}
+async function runPlan(p, cur) {
+  if (p.tool === 'ayuda') { cur.html = HELP; return; }
+  const tool = TOOLS.find(t => t.name === p.tool);
+  let r; try { r = await tool.run({ ...p.input }); } catch (e) { r = { error: e.message }; }
+  if (p.conf === 'baja' && p.tool === 'buscar' && r && !Object.values(r).some(v => Array.isArray(v) && v.length)) return false;
+  cur.chips.push({ t: tool.label(p.input), err: !!(r && r.error) });
+  cur.html += answer(p.tool, p.input, r, p.focus);
+  if (SRC[p.tool] && !(r && r.error)) cur.src = SRC[p.tool];
+  if (!(r && r.error)) CTX = p;
+  return true;
 }
 async function ask(text) {
   text = String(text || '').trim(); if (!text || busy) return;
   busy = true; inp.value = ''; autosize();
-  VIEW.push({ role: 'user', text }); const cur = { role: 'a', chips: [], html: '<p class="ai-wait"><span class="spin"></span> Pensando…</p>' }; VIEW.push(cur); redraw();
-  HIST.push({ role: 'user', content: text });
+  VIEW.push({ role: 'user', text }); const cur = { role: 'a', chips: [], html: '' }; VIEW.push(cur);
+  cur.html = '<p class="ai-wait"><span class="spin"></span> Consultando…</p>'; redraw();
+  const t0 = performance.now();
   try {
-    await D.ready(); await Promise.all(['anchura', 'pavimento', 'trafico', 'limitaciones', 'aforos', 'municipios', 'nucleos'].map(n => load(n).catch(() => null)));
+    await D.ready(); await Promise.all(['anchura', 'pavimento', 'trafico', 'limitaciones', 'aforos', 'municipios', 'nucleos', 'caminos', 'otras_redes'].map(n => load(n).catch(() => null)));
+    const en = engine();
+    if (en === 'claude') return await askClaude(text, cur);
+    let p = followUp(parse(text), text), via = 'reglas';
+    const nanoOk = en === 'auto' && nanoState !== 'unavailable' && nanoState !== 'off';
+    if ((!p || p.conf === 'baja') && nanoOk) {
+      cur.html = `<p class="ai-wait"><span class="spin"></span> ${nanoState === 'available' ? 'Interpretando la pregunta…' : 'Preparando la IA de Chrome (solo la primera vez)…'}</p>`; redraw();
+      try {
+        const q = await NANO.interpret(text, f => { cur.html = `<p class="ai-wait"><span class="spin"></span> Descargando la IA de Chrome · ${Math.round(f * 100)} %</p>`; redraw(); });
+        nanoState = 'available';
+        if (q) { p = q; via = 'ia'; }
+      } catch (e) { console.warn('IA de Chrome no disponible:', e && e.message); nanoState = 'unavailable'; badge(); }
+    }
+    cur.html = '';
+    if (p && !p.multi && p.conf === 'baja') { const ok = await runPlan(p, cur); if (!ok) p = null; }
+    else if (p && p.multi) { for (const s of p.multi) await runPlan(s, cur); D.highlight(p.multi.flatMap(s => roadExists(s.input.matricula) ? featOf(s.input.matricula, 0, T.roadEnd(s.input.matricula)) : [])); }
+    else if (p) await runPlan(p, cur);
+    if (!p) {
+      cur.html = `<p>No sé responder a eso con los datos del visor${nanoOk ? '' : ' en modo básico'}. Prueba con algo como:</p><div class="ai-sug">${SUG.slice(0, 5).map(s => `<button type="button">${esc(s)}</button>`).join('')}</div>
+        <p style="margin-top:8px"><button type="button" class="ai-link" data-ai-help>Ver todo lo que puedo responder</button></p>`;
+    }
+    if (p) cur.meta = `${cur.src ? 'Fuente: ' + esc(cur.src) + ' · ' : ''}${via === 'ia' ? 'interpretado por la IA de Chrome en tu equipo' : 'interpretado con reglas fijas'} · ${fmtN((performance.now() - t0) / 1000, 1)} s`;
+  } catch (e) {
+    cur.html = `<p class="ai-err">${esc(e.message)}</p>${e.setup ? '<p><button class="btn" type="button" data-ai-set>Abrir ajustes</button></p>' : ''}`;
+  } finally { busy = false; redraw(); }
+}
+async function askClaude(text, cur) {
+  HIST.push({ role: 'user', content: text });
+  const trim = h => { const s = []; h.forEach((m, i) => { if (m.role === 'user' && typeof m.content === 'string') s.push(i); }); return s.length > 12 ? h.slice(s[s.length - 12]) : h; };
+  try {
     for (let turn = 0; turn < CFG.maxTurns; turn++) {
-      const r = await callModel(trimHistory(HIST));
+      const r = await callClaude(trim(HIST));
       HIST.push({ role: 'assistant', content: r.content });
-      const texts = r.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
-      const uses = r.content.filter(c => c.type === 'tool_use');
-      if (texts) cur.html = md(texts);
+      const texts = r.content.filter(c => c.type === 'text').map(c => c.text).join('\n'), uses = r.content.filter(c => c.type === 'tool_use');
+      cur.html = texts ? md(texts) : '';
       if (r.stop_reason !== 'tool_use' || !uses.length) break;
-      cur.html = (texts ? md(texts) : '') + '<p class="ai-wait"><span class="spin"></span> Consultando…</p>'; redraw();
+      cur.html += '<p class="ai-wait"><span class="spin"></span> Consultando…</p>'; redraw();
       const results = [];
       for (const u of uses) {
         const tool = TOOLS.find(t => t.name === u.name); let out, err = false;
-        try { out = tool ? await tool.run(u.input || {}) : { error: 'Función desconocida' }; if (out && out.error) err = true; }
-        catch (e) { out = { error: e.message }; err = true; }
+        try { out = tool ? await tool.run(u.input || {}) : { error: 'Función desconocida' }; err = !!(out && out.error); } catch (e) { out = { error: e.message }; err = true; }
         cur.chips.push({ t: tool ? tool.label(u.input || {}) : u.name, err });
         let s = JSON.stringify(out); if (s.length > 12000) s = s.slice(0, 12000) + '…(recortado)';
         results.push({ type: 'tool_result', tool_use_id: u.id, content: s, ...(err ? { is_error: true } : {}) });
       }
       HIST.push({ role: 'user', content: results }); redraw();
     }
-  } catch (e) {
-    cur.html = `<p class="ai-err">${esc(e.message)}</p>${e.setup ? '<p><button class="btn" type="button" data-ai-set>Configurar el asistente</button></p>' : ''}`;
-    HIST.pop();
-  }
-  busy = false; redraw();
-}
-/* mantener la conversación acotada: últimas ~12 intervenciones del usuario, sin cortar pares herramienta/resultado */
-function trimHistory(h) {
-  let starts = []; h.forEach((m, i) => { if (m.role === 'user' && typeof m.content === 'string') starts.push(i); });
-  return starts.length > 12 ? h.slice(starts[starts.length - 12]) : h;
+    cur.meta = 'Redactado por Claude a partir de las consultas indicadas';
+  } catch (e) { HIST.pop(); throw e; }
 }
 function autosize() { inp.style.height = 'auto'; inp.style.height = Math.min(120, inp.scrollHeight) + 'px'; }
 inp.addEventListener('input', autosize);
 inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask(inp.value); } });
 $('#ai-form').onsubmit = e => { e.preventDefault(); ask(inp.value); };
-body.addEventListener('click', e => { if (e.target.closest('[data-ai-set]')) settings(); });
-$('#ai-new').onclick = () => { HIST = []; VIEW = []; D.highlight(null); welcome(); };
+body.addEventListener('click', e => {
+  if (e.target.closest('[data-ai-set]')) return settings();
+  if (e.target.closest('[data-ai-help]')) { VIEW.push({ role: 'a', chips: [], html: HELP }); return redraw(); }
+  const s = e.target.closest('.ai-sug button'); if (s) ask(s.textContent);
+});
+$('#ai-new').onclick = () => { HIST = []; VIEW = []; CTX = null; D.highlight(null); welcome(); };
 $('#ai-set').onclick = settings;
 $('#ai-close').onclick = () => { root.hidden = true; document.body.classList.remove('ai-open'); };
-fab.onclick = () => { root.hidden = !root.hidden; document.body.classList.toggle('ai-open', !root.hidden); if (!root.hidden) { if (!VIEW.length) welcome(); setTimeout(() => inp.focus(), 50); } };
-welcome();
-window.DPH_AI = { ask, TOOLS, open: () => { if (root.hidden) fab.click(); } };
+fab.onclick = async () => {
+  root.hidden = !root.hidden; document.body.classList.toggle('ai-open', !root.hidden);
+  if (!root.hidden) { await refreshMode(); if (!VIEW.length) welcome(); setTimeout(() => inp.focus(), 50); }
+};
+refreshMode();
+window.DPH_AI = { ask, parse, entities, answer, TOOLS, NANO, open: () => { if (root.hidden) fab.click(); } };
 })();
