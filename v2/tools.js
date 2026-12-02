@@ -143,7 +143,7 @@ $('#pick-cancel').onclick = () => { const cb = pickCb; pickEnd(); cb && cb(null)
    Terreno (elevaciones)
    ================================================================ */
 const TERRAIN_SRC = { url: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png', z: 14,
-  name: 'Terreno orientativo (Terrarium: SRTM / EU-DEM, ~10–30 m): el MDT del IGN no respondió' };
+  name: 'Terreno orientativo (Terrarium: SRTM / EU-DEM, ~10–30 m): no se pudo usar el MDT del IGN' };
 const tileCache = new Map();
 function loadTile(z, x, y) {
   const key = z + '/' + x + '/' + y;
@@ -178,17 +178,26 @@ async function elevations(points) {
     return isNaN(v) ? null : v;
   });
 }
-/* MDT del IGN (OGC API Coverages del IDEE, CoverageJSON). Malla de 5 m (MDT05, PNOA-LiDAR); 25 m para tramos muy largos. */
-const IGN_MDT = { url: 'https://api-coverages.idee.es/collections/EL.ElevationGridCoverage_25830_{r}_PB/coverage',
-  name: { 5: 'MDT05 del IGN (PNOA-LiDAR, malla de 5 m)', 25: 'MDT25 del IGN (malla de 25 m)' } };
+/* MDT del IGN (OGC API Coverages del IDEE, CoverageJSON). Malla de 5 m (MDT05, PNOA-LiDAR); 25 m para tramos muy largos.
+ * La forma que funciona es subset=x(..),y(..) en UTM 30 (bbox da error en el servidor); se dejan otras de reserva y se usa la primera que responda. Si ninguna responde,
+ * el motivo queda en IGN_DIAG y se muestra en el perfil. */
+const IGN_API = 'https://api-coverages.idee.es/collections/';
+const IGN_NAME = { 5: 'MDT05 del IGN (PNOA-LiDAR, malla de 5 m)', 25: 'MDT25 del IGN (malla de 25 m)' };
+const IGN_VARIANTS = [
+  { id: 'subset', url: (r, g) => `${IGN_API}EL.ElevationGridCoverage_25830_${r}_PB/coverage?subset=x(${Math.round(g.utm[0])}:${Math.round(g.utm[2])}),y(${Math.round(g.utm[1])}:${Math.round(g.utm[3])})&f=json`, xy: q => [q.x, q.y] },
+  { id: 'geo', url: (r, g) => `${IGN_API}EL.ElevationGridCoverage_4258_${r}_PB/coverage?f=json&bbox=${g.geo.map(v => v.toFixed(6)).join(',')}`, xy: q => [q.lng, q.lat] },
+  { id: 'utm', url: (r, g) => `${IGN_API}EL.ElevationGridCoverage_25830_${r}_PB/coverage?f=json&bbox-crs=${encodeURIComponent('http://www.opengis.net/def/crs/EPSG/0/25830')}&bbox=${g.utm.map(Math.round).join(',')}`, xy: q => [q.x, q.y] },
+  { id: 'utm2', url: (r, g) => `${IGN_API}EL.ElevationGridCoverage_25830_${r}_PB/coverage?f=json&bbox=${g.utm.map(Math.round).join(',')}`, xy: q => [q.x, q.y] }
+];
+let IGN_OK = null; const IGN_DIAG = { msg: '', url: '' };
 const covCache = new Map();
 function parseCov(j) {
   const c = j.type === 'CoverageCollection' ? Object.assign({ domain: j.domain }, j.coverages[0]) : j;
   const dom = c.domain || j.domain, ax = dom.axes;
   const axis = a => a.values ? { s: a.values[0], e: a.values[a.values.length - 1], n: a.values.length } : { s: a.start, e: a.stop, n: a.num };
-  const X = axis(ax.x || ax.E || ax.lon), Y = axis(ax.y || ax.N || ax.lat);
+  const X = axis(ax.x || ax.E || ax.lon || ax.Lon || ax.long), Y = axis(ax.y || ax.N || ax.lat || ax.Lat);
   const R = c.ranges[Object.keys(c.ranges)[0]], names = R.axisNames || ['y', 'x'], v = R.values;
-  const yFirst = names[0] === 'y' || names[0] === 'N' || names[0] === 'lat';
+  const yFirst = /^(y|n|lat)/i.test(names[0]);
   const get = (ix, iy) => { const q = v[yFirst ? iy * X.n + ix : ix * Y.n + iy]; return q == null || q < -1000 ? NaN : q; };
   return (x, y) => {
     const fx = (x - X.s) / ((X.e - X.s) || 1) * (X.n - 1), fy = (y - Y.s) / ((Y.e - Y.s) || 1) * (Y.n - 1);
@@ -197,35 +206,50 @@ function parseCov(j) {
     return get(x0, y0) * (1 - tx) * (1 - ty) + get(x0 + 1, y0) * tx * (1 - ty) + get(x0, y0 + 1) * (1 - tx) * ty + get(x0 + 1, y0 + 1) * tx * ty;
   };
 }
-async function fetchCov(r, bb) {
-  const key = r + '|' + bb.join(',');
-  if (!covCache.has(key)) covCache.set(key, (async () => {
-    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 25000);
-    try {
-      const url = IGN_MDT.url.replace('{r}', r) + '?f=json&bbox-crs=' + encodeURIComponent('http://www.opengis.net/def/crs/EPSG/0/25830') + '&bbox=' + bb.map(v => Math.round(v)).join(',');
-      const res = await fetch(url, { signal: ctl.signal }); if (!res.ok) throw new Error('HTTP ' + res.status);
-      return parseCov(await res.json());
-    } finally { clearTimeout(t); }
-  })().catch(e => { covCache.delete(key); throw e; }));
-  return covCache.get(key);
+async function fetchCov(url) {
+  if (!covCache.has(url)) covCache.set(url, (async () => {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 30000);
+    let res;
+    try { res = await fetch(url, { signal: ctl.signal }); }
+    catch (e) { throw new Error(e.name === 'AbortError' ? 'el servicio tardó más de 30 s en responder' : 'el navegador no recibió respuesta (servicio caído o sin permiso CORS para leerlo desde una web)'); }
+    finally { clearTimeout(t); }
+    const txt = await res.text();
+    if (!res.ok) throw new Error(`el servicio respondió con error HTTP ${res.status}${txt ? ': ' + txt.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160) : ''}`);
+    let j; try { j = JSON.parse(txt); } catch { throw new Error('la respuesta no es CoverageJSON: ' + txt.slice(0, 120)); }
+    try { return parseCov(j); } catch { throw new Error('CoverageJSON con una estructura no prevista: ' + txt.slice(0, 160)); }
+  })().catch(e => { covCache.delete(url); throw e; }));
+  return covCache.get(url);
 }
 async function elevationsIGN(points, len) {
-  const r = len > 30000 ? 25 : 5, maxBox = r === 5 ? 600 : 3000, pad = r * 3;
-  const u = points.map(p => UTM.fwd(p.lat, p.lng, 30)); // el MDT peninsular se publica en huso 30 extendido
+  const r = len > 30000 ? 25 : 5, maxBox = r === 5 ? 600 : 3000, pad = r * 3, padDeg = pad / 90000;
+  const u = points.map(p => { const q = UTM.fwd(p.lat, p.lng, 30); return { x: q.x, y: q.y, lat: p.lat, lng: p.lng }; }); // MDT peninsular: huso 30 extendido
   const groups = []; let g = null;
   u.forEach((q, i) => {
     if (g && Math.max(g.bb[2], q.x) - Math.min(g.bb[0], q.x) <= maxBox && Math.max(g.bb[3], q.y) - Math.min(g.bb[1], q.y) <= maxBox) {
       g.idx.push(i); g.bb = [Math.min(g.bb[0], q.x), Math.min(g.bb[1], q.y), Math.max(g.bb[2], q.x), Math.max(g.bb[3], q.y)];
     } else groups.push(g = { idx: [i], bb: [q.x, q.y, q.x, q.y] });
   });
-  if (groups.length > 120) throw new Error('Tramo demasiado largo para el MDT05');
+  if (groups.length > 120) throw new Error('tramo demasiado largo para el MDT05');
+  groups.forEach(gg => {
+    gg.utm = [gg.bb[0] - pad, gg.bb[1] - pad, gg.bb[2] + pad, gg.bb[3] + pad];
+    const ls = gg.idx.map(i => u[i]);
+    gg.geo = [Math.min(...ls.map(q => q.lng)) - padDeg * 1.3, Math.min(...ls.map(q => q.lat)) - padDeg, Math.max(...ls.map(q => q.lng)) + padDeg * 1.3, Math.max(...ls.map(q => q.lat)) + padDeg];
+  });
   const out = new Array(points.length).fill(null);
+  const fill = (V, gg, f) => { let n = 0; gg.idx.forEach(i => { const z = f(...V.xy(u[i])); if (!isNaN(z)) { out[i] = z; n++; } }); return n; };
+  // elegir la forma de pedirlo con el primer grupo
+  let V = IGN_OK; const errs = [];
+  if (!V) for (const cand of IGN_VARIANTS) {
+    const url = cand.url(r, groups[0]);
+    try { const f = await fetchCov(url); if (fill(cand, groups[0], f)) { V = IGN_OK = cand; break; } errs.push(`${cand.id}: sin valores en la zona`); IGN_DIAG.url = IGN_DIAG.url || url; }
+    catch (e) { errs.push(`${cand.id}: ${e.message}`); IGN_DIAG.url = IGN_DIAG.url || url; }
+  }
+  if (!V) { IGN_DIAG.msg = errs.join(' · '); throw new Error(IGN_DIAG.msg); }
   let next = 0;
-  const worker = async () => { while (next < groups.length) { const gg = groups[next++];
-    const f = await fetchCov(r, [gg.bb[0] - pad, gg.bb[1] - pad, gg.bb[2] + pad, gg.bb[3] + pad]);
-    gg.idx.forEach(i => { const z = f(u[i].x, u[i].y); out[i] = isNaN(z) ? null : z; }); } };
+  const worker = async () => { while (next < groups.length) { const gg = groups[next++]; fill(V, gg, await fetchCov(V.url(r, gg))); } };
   await Promise.all([1, 2, 3, 4].map(worker));
-  return { z: out, src: IGN_MDT.name[r], precise: true };
+  IGN_DIAG.msg = ''; IGN_DIAG.url = '';
+  return { z: out, src: IGN_NAME[r], precise: true };
 }
 /** Perfil del terreno a lo largo del eje: MDT del IGN y, si no responde, Terrarium. */
 async function profileData(mat, a, b) {
@@ -233,15 +257,15 @@ async function profileData(mat, a, b) {
   const pts = axisSamples(mat, a, b, step);
   let r = null;
   try { r = await elevationsIGN(pts, len); if (r.z.filter(v => v != null).length < pts.length * 0.8) r = null; }
-  catch (e) { console.warn('MDT del IGN no disponible:', e.message); }
-  if (!r) r = { z: await elevations(pts), src: TERRAIN_SRC.name, precise: false };
+  catch (e) { console.warn('MDT del IGN no disponible:', e.message, IGN_DIAG.url); }
+  if (!r) r = { z: await elevations(pts), src: TERRAIN_SRC.name, precise: false, diag: IGN_DIAG.msg || 'el MDT devolvió pocos valores para este tramo', url: IGN_DIAG.url };
   const z = r.z, ok = z.filter(v => v != null).length;
   if (ok < pts.length * 0.5) throw new Error('No se pudo descargar el terreno (sin conexión con los servicios de elevaciones)');
   // el modelo global es ruidoso: media móvil de 3; el MDT05 se usa tal cual
   const zs = r.precise ? z : z.map((v, i) => { const w = [z[i - 1], v, z[i + 1]].filter(x => x != null); return w.length ? w.reduce((s, x) => s + x, 0) / w.length : null; });
   pts.forEach((p, i) => (p.z = zs[i]));
   const res = pts.filter(p => p.z != null);
-  res.src = r.src; res.precise = r.precise;
+  res.src = r.src; res.precise = r.precise; res.diag = r.diag; res.diagUrl = r.url;
   return res;
 }
 function profileStats(pts, thr = 7) {
@@ -303,7 +327,8 @@ function drawProfile(hoverI) {
   const { mat, a, b, pts } = profState, thr = +$('#pf-thr').value || 7, st = profileStats(pts, thr);
   $('#pf-info').innerHTML = `<b>${esc(mat)}</b> · PK ${fmtPK(a)} a ${fmtPK(b)} · cota máx. ${fmtN(st.zmax)} m · mín. ${fmtN(st.zmin)} m ·
     subida ${fmtN(st.up)} m · bajada ${fmtN(st.down)} m · pendiente máx. <b>${fmtN(Math.abs(st.maxG), 1)} %</b> (PK ${fmtPK(st.maxAt || 0)}) ·
-    ${st.steep.length} tramo${st.steep.length === 1 ? '' : 's'} &gt; ${fmtN(thr, 1)} % <span class="${pts.precise ? 'muted' : 'warn'}">· ${esc(pts.src || TERRAIN_SRC.name)}</span>`;
+    ${st.steep.length} tramo${st.steep.length === 1 ? '' : 's'} &gt; ${fmtN(thr, 1)} % <span class="${pts.precise ? 'muted' : 'warn'}">· ${esc(pts.src || TERRAIN_SRC.name)}</span>
+    ${pts.precise ? '' : `<details class="pf-diag"><summary>¿Por qué?</summary>${esc(pts.diag || '')}${pts.diagUrl ? ` · <a href="${esc(pts.diagUrl)}" target="_blank" rel="noopener">abrir la petición al IGN en otra pestaña</a> (si ahí se ven datos, el servicio funciona pero no deja leerlos desde una web: CORS)` : ''}</details>`}`;
   const box = $('#pf-chart'), W = box.clientWidth, H = box.clientHeight, ml = 46, mr = 12, mt = 10, mb = 24;
   const z0 = Math.floor((st.zmin - 5) / 10) * 10, z1 = Math.ceil((st.zmax + 5) / 10) * 10;
   const X = pk => ml + (pk - a) / ((b - a) || 1) * (W - ml - mr), Y = z => mt + (z1 - z) / ((z1 - z0) || 1) * (H - mt - mb);
@@ -692,26 +717,40 @@ async function printPages(pages, paper, title, portrait) {
    3. Mediciones
    ================================================================ */
 const WIDTHS = Object.assign({ '<5': 4.5, '5-7': 6.0, '>7': 7.5, 'sin dato': 6.0 }, LS.get('dph-widths', {}));
-// Catálogo de partidas (precios de EJEMPLO: sustituir por la base de precios de la Diputación)
+/* Catálogo de partidas: Base de precios de apoyo de la DGC, Orden Circular 4/2023 (Anexo 5), extraída del PDF oficial
+ * a data/oc4_2023.json (1.760 precios, julio de 2023, con un 6 % de costes indirectos incluido).
+ * Fórmulas de medición con: L (m de tramo), S (m² de calzada), MBC (t de mezcla bituminosa de las partidas marcadas) y PEM. */
+let OC = null, OCMAP = null;
+async function loadOC() {
+  if (OC) return OC;
+  const r = await fetch('data/oc4_2023.json'); OC = await r.json();
+  OCMAP = new Map(OC.items.map(x => [x.c, x])); return OC;
+}
 const BASE_CAT = [
-  { c: 'FRE04', u: 'm2', d: 'Fresado de firme de mezcla bituminosa, hasta 4 cm de espesor', q: 'S', p: 1.85, on: true },
-  { c: 'RAD01', u: 't', d: 'Riego de adherencia con emulsión C60B3 ADH', q: 'S*dot/1000000', dot: 500, p: 410, on: true, par: 'dot', parL: 'Dotación (g/m²)' },
-  { c: 'MBC16', u: 't', d: 'Mezcla bituminosa AC16 surf 50/70 S, árido porfídico', q: 'S*esp/100*dens', esp: 4, dens: 2.40, p: 58.5, on: true, par: 'esp', parL: 'Espesor (cm)' },
-  { c: 'MBC22', u: 't', d: 'Mezcla bituminosa AC22 bin 50/70 S (capa intermedia)', q: 'S*esp/100*dens', esp: 6, dens: 2.40, p: 52.0, on: false, par: 'esp', parL: 'Espesor (cm)' },
-  { c: 'TSD01', u: 'm2', d: 'Tratamiento superficial doble con emulsión', q: 'S', p: 2.95, on: false },
-  { c: 'MV10', u: 'm', d: 'Marca vial longitudinal continua/discontinua 10 cm (eje)', q: 'L', p: 0.42, on: true },
-  { c: 'MV15', u: 'm', d: 'Marca vial longitudinal 15 cm (bordes)', q: 'L*2', p: 0.55, on: true },
-  { c: 'CUN01', u: 'm', d: 'Limpieza y reperfilado de cuneta de tierra', q: 'L*2', p: 1.20, on: false },
-  { c: 'BRM01', u: 'm2', d: 'Recrecido de berma con zahorra artificial (0,5 m por margen)', q: 'L*2*0.5', p: 4.60, on: false },
-  { c: 'SEG01', u: 'ud', d: 'Seguridad y salud (estimación 1 %)', q: 'PEM*0.01', p: 1, on: true, pct: true }
+  { c: '301.0140', q: 'S*esp', esp: 4, pars: [['esp', 'Espesor de fresado (cm)']], on: true },
+  { c: '531.0020', q: 'S*dot/1000000', dot: 500, pars: [['dot', 'Dotación de emulsión (g/m²)']], on: true },
+  { c: '542.0010', q: 'S*esp/100*dens', esp: 5, dens: 2.40, mbc: true, pars: [['esp', 'Espesor (cm)'], ['dens', 'Densidad (t/m³)']], on: true },
+  { c: '542.0050', q: 'S*esp/100*dens', esp: 6, dens: 2.40, mbc: true, pars: [['esp', 'Espesor (cm)'], ['dens', 'Densidad (t/m³)']], on: false },
+  { c: '211.0020', q: 'MBC*pct/100', pct: 4.5, pars: [['pct', 'Betún (% sobre mezcla)']], on: true },
+  { c: '542.0110', q: 'MBC*pct/100', pct: 1.5, pars: [['pct', 'Polvo mineral de aportación (% sobre mezcla)']], on: true },
+  { c: '533.0020', q: 'S', on: false },
+  { c: '700.0040', q: 'L*n', n: 3, pars: [['n', 'Nº de líneas (eje + bordes)']], on: true },
+  { c: 'SYS', own: true, u: 'ud', d: 'SEGURIDAD Y SALUD (ESTIMACIÓN, % DEL PEM)', q: 'PEM*pct/100', pct: 1, pars: [['pct', '% del PEM']], pctPem: true, on: true }
 ];
-let CAT = LS.get('dph-cat', null) || BASE_CAT.map(x => ({ ...x }));
+const QMODES = { L: ['L', 'L (longitud)'], L2: ['L*2', '2·L (ambos márgenes)'], S: ['S', 'S (superficie)'], Scm: ['S*esp', 'S × espesor (cm)'], man: ['man', 'Manual'] };
+let CAT = LS.get('dph-cat-oc', null) || BASE_CAT.map(x => ({ ...x }));
+let COEF = LS.get('dph-coef', 1);
 const GG = 13, BI = 6, IVA = 21;
 let medState = null;
-
+const info = x => x.own ? { u: x.u, d: x.d, l: x.d, p: x.p || 0 } : (OCMAP && OCMAP.get(x.c)) || { u: '?', d: 'Partida no encontrada en la OC 4/2023', l: '', p: 0 };
+/* descripción de la OC en minúsculas, respetando designaciones (AC16, C60B3, MBC, N2…) */
+const ACR = /^(MBC|ADH|CUR|IMP|TER|MIC|PMB|NFS|SPM|BBTM|PA|AC|RW|PVC|PCI|PMV|LED|TRG|SURF|BIN|MAM|UNE|RA[123]|H|S|D|G|I|II|III|IV|PK|PEM)$/;
+const niceD = t => String(t).split(/(\s+)/).map((w, i) => /\d/.test(w) || ACR.test(w.replace(/[,.;:()]/g, '')) ? w : i === 0 ? w.charAt(0) + w.slice(1).toLowerCase() : w.toLowerCase()).join('');
+const priceOf = x => x.pctPem ? null : x.pOver != null ? x.pOver : Math.round(info(x).p * COEF * 100) / 100;
 
 async function openMedicion(mat, a, b) {
   await D.ready(); await Promise.all(['anchura', 'pavimento', 'trafico', 'limitaciones'].map(n => load(n).catch(() => null)));
+  try { await loadOC(); } catch { toast('No se pudo cargar la base de precios de la OC 4/2023'); }
   mat = mat || mats()[0];
   const end = roadEnd(mat);
   if (a == null || isNaN(a)) a = 0;
@@ -727,24 +766,32 @@ function medCompute() {
   const known = Object.values(anch).reduce((s, v) => s + v, 0);
   if (Lm - known > 1) anch['sin dato'] = (anch['sin dato'] || 0) + (Lm - known);
   const S = wmode === 'fix' ? Lm * wfix : Object.entries(anch).reduce((s, [k, m]) => s + m * (WIDTHS[k] ?? 6), 0);
-  const ctx = { L: Lm, S };
-  const rows = CAT.filter(x => x.on && !x.pct).map(x => ({ ...x, med: evalQ(x, ctx) }));
-  let pem = rows.reduce((s, r) => s + r.med * r.p, 0);
-  CAT.filter(x => x.on && x.pct).forEach(x => { const r = { ...x, med: 1, p: Math.round(evalQ(x, { ...ctx, PEM: pem }) * 100) / 100 }; rows.push(r); });
-  pem = rows.reduce((s, r) => s + r.med * r.p, 0);
-  return { Lm, S, wm: S / (Lm || 1), anch, pav, rows, pem, gg: pem * GG / 100, bi: pem * BI / 100 };
+  const ctx = { L: Lm, S, MBC: 0, PEM: 0 };
+  const mk = x => { const nf = info(x); return { ...x, u: nf.u, d: nf.d, l: nf.l, p: priceOf(x) }; };
+  const rows = [];
+  const pass = f => CAT.forEach((x, i) => { if (x.on && f(x)) rows.push({ ...mk(x), i, med: evalQ(x, ctx) }); });
+  pass(x => !x.pctPem && !/MBC/.test(x.q));
+  ctx.MBC = rows.filter(r => r.mbc).reduce((s2, r) => s2 + r.med, 0);
+  pass(x => !x.pctPem && /MBC/.test(x.q));
+  ctx.PEM = rows.reduce((s2, r) => s2 + r.med * r.p, 0);
+  CAT.forEach((x, i) => { if (x.on && x.pctPem) rows.push({ ...mk(x), i, med: 1, p: Math.round(evalQ(x, ctx) * 100) / 100 }); });
+  rows.sort((r1, r2) => r1.i - r2.i);
+  const pem = rows.reduce((s2, r) => s2 + r.med * r.p, 0);
+  return { Lm, S, wm: S / (Lm || 1), anch, pav, rows, pem, gg: pem * GG / 100, bi: pem * BI / 100, mbc: ctx.MBC };
 }
 function evalQ(x, ctx) {
-  const v = { ...ctx, esp: +x.esp || 0, dens: +x.dens || 0, dot: +x.dot || 0 };
+  if (x.q === 'man') return +x.man || 0;
+  const v = { ...ctx, esp: +x.esp || 0, dens: +x.dens || 0, dot: +x.dot || 0, pct: +x.pct || 0, n: +x.n || 0 };
   // fórmulas sencillas y controladas (sin eval libre)
-  return Function('L', 'S', 'esp', 'dens', 'dot', 'PEM', `return (${x.q.replace(/[^LSPEMespdnot0-9.*/+\-() ]/g, '')});`)(v.L, v.S, v.esp, v.dens, v.dot, v.PEM || 0);
+  const f = x.q.replace(/[^LSPEMBCcespdnot0-9.*/+\-() ]/g, '');
+  try { return Function('L', 'S', 'MBC', 'PEM', 'esp', 'dens', 'dot', 'pct', 'n', `return (${f});`)(v.L, v.S, v.MBC, v.PEM, v.esp, v.dens, v.dot, v.pct, v.n) || 0; } catch { return 0; }
 }
 function renderMedicion(zoom) {
   const st = medState, r = medCompute(), tot = r.pem + r.gg + r.bi, iva = tot * IVA / 100;
   medLayer.clearLayers();
   axisParts(st.mat, st.a, st.b).forEach(p => L.polyline(p.coords.map(c => [c[1], c[0]]), { color: 'rgba(31,111,235,.45)', weight: 16, interactive: false }).addTo(medLayer));
   if (zoom) { const bb = L.latLngBounds(axisParts(st.mat, st.a, st.b).flatMap(p => p.coords.map(c => [c[1], c[0]])));
-    bb.isValid() && map.fitBounds(bb, D.isMobile() ? { padding: [30, 30] } : { paddingTopLeft: [420, 80], paddingBottomRight: [80, 40] }); }
+    bb.isValid() && map.fitBounds(bb, D.isMobile() ? { padding: [30, 30] } : { paddingTopLeft: [600, 80], paddingBottomRight: [80, 40] }); }
   [[st.a, 'Inicio'], [st.b, 'Fin']].forEach(([pk, t]) => { const ll = axisPoint(st.mat, pk); if (ll) L.marker(ll, { interactive: false, icon: L.divIcon({ className: 'lbl-ico', iconSize: [0, 0], html: `<span class="med-pk">${t} · PK ${fmtPK(pk)}</span>` }) }).addTo(medLayer); });
   const bar = (obj, cls) => Object.entries(obj).sort((x, y) => y[1] - x[1]).map(([k, m]) => {
     const it = cls && CLS[cls].items.find(i => i.v === k);
@@ -762,10 +809,13 @@ function renderMedicion(zoom) {
     <div class="sec"><h4>Inventario del tramo</h4>${bar(r.anch, 'anch')}${bar(r.pav, 'pav')}</div>
     <div class="sec"><h4>Partidas</h4>
       <div class="md-wrap"><table class="md-t"><thead><tr><th></th><th>Código</th><th>Descripción</th><th>Medición</th><th>Precio</th><th>Importe</th></tr></thead><tbody>
-      ${CAT.map((x, i) => { const row = r.rows.find(y => y.c === x.c);
-        return `<tr class="${x.on ? '' : 'off'}"><td><input type="checkbox" data-on="${i}" ${x.on ? 'checked' : ''}></td><td>${esc(x.c)}</td>
-          <td>${esc(x.d)}${x.par ? `<br><small>${esc(x.parL)}: <input class="mini" data-par="${i}" value="${x[x.par]}"></small>` : ''}</td>
-          <td class="n">${row ? fmtN(row.med, x.u === 't' ? 2 : 0) + ' ' + esc(x.u.replace('m2', 'm²')) : ''}</td><td class="n"><input class="mini n" data-p="${i}" value="${x.pct ? '—' : String(x.p).replace('.', ',')}" ${x.pct ? 'disabled' : ''}></td>
+      ${CAT.map((x, i) => { const row = r.rows.find(y => y.i === i), nf = info(x), pr = priceOf(x);
+        const pars = (x.pars || []).map(([k, l]) => `<br><small>${esc(l)}: <input class="mini" data-par="${i}" data-k="${k}" value="${String(x[k] ?? '').replace('.', ',')}"></small>`).join('');
+        const mode = x.added ? `<br><small>Medición: <select class="mini-s" data-mode="${i}">${Object.entries(QMODES).map(([k, [q, l]]) => `<option value="${k}" ${x.q === q ? 'selected' : ''}>${l}</option>`).join('')}</select>${x.q === 'man' ? ` <input class="mini" data-man="${i}" value="${String(x.man ?? 0).replace('.', ',')}">` : x.q === 'S*esp' ? ` cm <input class="mini" data-par="${i}" data-k="esp" value="${x.esp ?? 4}">` : ''}</small>` : '';
+        return `<tr class="${x.on ? '' : 'off'}"><td><input type="checkbox" data-on="${i}" ${x.on ? 'checked' : ''}></td><td title="${esc(nf.l)}">${esc(x.own ? '—' : x.c)}${x.added ? `<br><a href="#" class="md-del" data-del="${i}" title="Quitar">quitar</a>` : ''}</td>
+          <td><span title="${esc(nf.l)}">${esc(niceD(nf.d))}</span>${pars}${mode}</td>
+          <td class="n">${row ? fmtN(row.med, ['t', 'm³'].includes(nf.u) ? 2 : 0) + ' ' + esc(nf.u) : ''}</td>
+          <td class="n">${x.pctPem ? '—' : `<input class="mini n${x.pOver != null ? ' over' : ''}" data-p="${i}" value="${String(pr).replace('.', ',')}" title="${x.pOver != null ? 'Precio modificado (OC: ' + fmtN(nf.p, 2) + ' €)' : 'Precio OC 4/2023' + (COEF !== 1 ? ' × ' + COEF : '')}">`}</td>
           <td class="n">${row ? fmtN(row.med * row.p, 2) : ''}</td></tr>`; }).join('')}
       </tbody><tfoot>
         <tr><td colspan="5">Presupuesto de ejecución material (PEM)</td><td class="n"><b>${fmtN(r.pem, 2)} €</b></td></tr>
@@ -773,9 +823,13 @@ function renderMedicion(zoom) {
         <tr><td colspan="5">IVA ${IVA} %</td><td class="n">${fmtN(iva, 2)} €</td></tr>
         <tr class="tot"><td colspan="5">Presupuesto base de licitación</td><td class="n">${fmtN(tot + iva, 2)} €</td></tr>
       </tfoot></table></div>
-      <p class="lg-note">Precios de ejemplo: edítalos (se recuerdan en este navegador) o carga la base de precios de la Diputación. <a href="#" id="md-reset">Restaurar catálogo</a></p></div>
-    <div class="actions"><button class="btn primary" id="md-bc3">Exportar BC3 (Presto)</button><button class="btn" id="md-csv">Excel (CSV)</button><button class="btn" id="md-print">Imprimir</button></div>`);
-  const re = () => { LS.set('dph-cat', CAT); renderMedicion(); };
+      ${r.mbc ? `<p class="lg-note">Mezcla bituminosa total: ${fmtN(r.mbc, 2)} t (base para betún y polvo mineral).</p>` : ''}
+      <div class="md-add"><input id="md-q" placeholder="Añadir partida de la OC 4/2023: busca por código o texto (p. ej. «barrera», «542.0020», «cuneta»)" autocomplete="off"><div id="md-res"></div></div>
+      <p class="lg-note">Precios de la <b>Orden Circular 4/2023</b> (Base de precios de apoyo de la DGC, julio de 2023; incluyen el 6 % de costes indirectos).
+        Coeficiente de actualización: <input class="mini" id="md-coef" value="${String(COEF).replace('.', ',')}">.
+        Los precios y parámetros se pueden editar y se recuerdan en este navegador. <a href="#" id="md-reset">Restaurar catálogo</a></p></div>
+    <div class="actions"><button class="btn primary" id="md-bc3">Exportar BC3 (Presto)</button><button class="btn" id="md-csv">Excel (CSV)</button><button class="btn" id="md-print">Imprimir</button></div>`, true);
+  const re = () => { LS.set('dph-cat-oc', CAT); renderMedicion(); };
   $('#md-mat').onchange = e => { medState.mat = e.target.value; medState.a = 0; medState.b = roadEnd(e.target.value); renderMedicion(true); };
   ['md-a', 'md-b'].forEach(id => $('#' + id).onchange = () => {
     const a = parsePK($('#md-a').value), b = parsePK($('#md-b').value), e = roadEnd(medState.mat);
@@ -800,9 +854,30 @@ function renderMedicion(zoom) {
   document.querySelectorAll('[data-w]').forEach(i => (i.onchange = e => { WIDTHS[e.target.dataset.w] = +e.target.value.replace(',', '.') || 6; LS.set('dph-widths', WIDTHS); renderMedicion(); }));
   $('#md-wfix').onchange = e => { medState.wfix = +e.target.value.replace(',', '.') || 6; LS.set('dph-wfix', medState.wfix); renderMedicion(); };
   document.querySelectorAll('[data-on]').forEach(c => (c.onchange = e => { CAT[+e.target.dataset.on].on = e.target.checked; re(); }));
-  document.querySelectorAll('[data-p]').forEach(c => (c.onchange = e => { CAT[+e.target.dataset.p].p = +e.target.value.replace(',', '.') || 0; re(); }));
-  document.querySelectorAll('[data-par]').forEach(c => (c.onchange = e => { const x = CAT[+e.target.dataset.par]; x[x.par] = +e.target.value.replace(',', '.') || 0; re(); }));
-  $('#md-reset').onclick = e => { e.preventDefault(); CAT = BASE_CAT.map(x => ({ ...x })); re(); };
+  const numv = v => +String(v).replace(',', '.') || 0;
+  document.querySelectorAll('[data-p]').forEach(c => (c.onchange = e => { const x = CAT[+e.target.dataset.p], v = numv(e.target.value), base = Math.round(info(x).p * COEF * 100) / 100;
+    if (x.own) x.p = v; else x.pOver = Math.abs(v - base) < 0.005 ? null : v; re(); }));
+  document.querySelectorAll('[data-par]').forEach(c => (c.onchange = e => { CAT[+e.target.dataset.par][e.target.dataset.k] = numv(e.target.value); re(); }));
+  document.querySelectorAll('[data-man]').forEach(c => (c.onchange = e => { CAT[+e.target.dataset.man].man = numv(e.target.value); re(); }));
+  document.querySelectorAll('[data-mode]').forEach(c => (c.onchange = e => { const x = CAT[+e.target.dataset.mode]; x.q = QMODES[e.target.value][0]; if (x.q === 'S*esp' && x.esp == null) x.esp = 4; re(); }));
+  document.querySelectorAll('[data-del]').forEach(c => (c.onclick = e => { e.preventDefault(); CAT.splice(+e.target.dataset.del, 1); re(); }));
+  $('#md-coef').onchange = e => { COEF = numv(e.target.value) || 1; LS.set('dph-coef', COEF); renderMedicion(); };
+  $('#md-reset').onclick = e => { e.preventDefault(); CAT = BASE_CAT.map(x => ({ ...x })); COEF = 1; LS.set('dph-coef', 1); re(); };
+  // buscador de la base de precios
+  const nrm = t => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  $('#md-q').oninput = e => {
+    const q = nrm(e.target.value).trim(), box = $('#md-res');
+    if (!OC || q.length < 2) { box.innerHTML = ''; return; }
+    const words = q.split(/\s+/), sc = x => { const d = nrm(x.c + ' ' + x.d), t = d + ' ' + nrm(x.l); return words.every(w => t.includes(w)) ? (words.every(w => d.includes(w)) ? 2 : 1) : 0; };
+    const hits = OC.items.map(x => [sc(x), x]).filter(h => h[0]).sort((h1, h2) => h2[0] - h1[0]).slice(0, 12).map(h => h[1]);
+    box.innerHTML = hits.length ? hits.map(x => `<button type="button" data-add="${esc(x.c)}"><b>${esc(x.c)}</b> <span>${esc(niceD(x.d))}</span><em>${fmtN(x.p, 2)} €/${esc(x.u)}</em></button>`).join('') : '<p class="muted">Sin resultados en la OC 4/2023</p>';
+    box.querySelectorAll('[data-add]').forEach(bt => (bt.onclick = () => {
+      const it = OCMAP.get(bt.dataset.add), u = it.u;
+      const q0 = u === 'm²cm' ? 'S*esp' : u === 'm²' ? 'S' : u === 'm' ? 'L' : 'man';
+      CAT.push({ c: it.c, q: q0, esp: 4, man: 0, on: true, added: true }); re();
+      setTimeout(() => { const t = document.querySelector('.md-t tbody tr:last-child'); t && t.scrollIntoView({ block: 'center' }); }, 50);
+    }));
+  };
   $('#md-csv').onclick = () => exportCSV(r);
   $('#md-bc3').onclick = () => exportBC3(r);
   $('#md-print').onclick = () => printMedicion(r);
@@ -812,7 +887,7 @@ function exportCSV(r) {
   const st = medState, rows = [['Código', 'Ud', 'Descripción', 'Medición', 'Precio (€)', 'Importe (€)']];
   r.rows.forEach(x => rows.push([x.c, x.u, x.d, nES(x.med, 3), nES(x.p), nES(x.med * x.p)]));
   rows.push([], ['', '', 'PEM', '', '', nES(r.pem)], ['', '', `GG ${GG} % + BI ${BI} %`, '', '', nES(r.gg + r.bi)], ['', '', `IVA ${IVA} %`, '', '', nES((r.pem + r.gg + r.bi) * IVA / 100)]);
-  rows.unshift([`Medición ${st.mat} PK ${fmtPK(st.a)} a ${fmtPK(st.b)} · L = ${r.Lm} m · S = ${Math.round(r.S)} m²`], []);
+  rows.unshift([`Medición ${st.mat} PK ${fmtPK(st.a)} a ${fmtPK(st.b)} · L = ${r.Lm} m · S = ${Math.round(r.S)} m²`], [`Precios: Base de precios de apoyo DGC, OC 4/2023${COEF !== 1 ? ' × ' + nES(COEF, 3) : ''}`], []);
   download(`medicion_${st.mat}_${fmtPK(st.a)}-${fmtPK(st.b)}.csv`.replace(/\+/g, '_'), '﻿' + rows.map(x => x.map(v => /[;"\n]/.test(v) ? `"${String(v).replace(/"/g, '""')}"` : v).join(';')).join('\r\n'), 'text/csv;charset=utf-8');
 }
 /** FIEBDC-3 (BC3) básico: un capítulo con sus partidas, precios y líneas de medición. */
@@ -826,6 +901,7 @@ function exportBC3(r) {
     `~D|${cap}|${r.rows.map(x => `${clean(x.c)}\\1\\${x.med.toFixed(3)}\\`).join('')}|`];
   r.rows.forEach(x => {
     L1.push(`~C|${clean(x.c)}|${clean(x.u)}|${clean(x.d)}|${x.p.toFixed(2)}|${date}|0|`);
+    if (x.l) L1.push(`~T|${clean(x.c)}|${clean(x.l + (x.own ? '' : ' (Base de precios de apoyo DGC, OC 4/2023)'))}|`);
     L1.push(`~M|${cap}\\${clean(x.c)}|1\\1\\|${x.med.toFixed(3)}|\\${clean(`${st.mat} PK ${fmtPK(st.a)}-${fmtPK(st.b)}`)}\\1\\${x.med.toFixed(3)}\\\\\\|`);
   });
   // ANSI (Windows-1252): los caracteres españoles están en Latin-1
@@ -838,10 +914,10 @@ function printMedicion(r) {
   const html = `<div class="doc"><div class="doc-h"><img src="img/escudo.png" alt=""><div><b>Diputación Provincial de Huelva</b><br>Medición y presupuesto orientativo</div><div class="doc-d">${today()}</div></div>
     <h1>${esc(st.mat)} · ${esc(roadInfo(st.mat).den || '')}</h1><p>PK ${fmtPK(st.a)} a ${fmtPK(st.b)} · longitud ${fmtN(r.Lm)} m · superficie ${fmtN(r.S)} m² · anchura media ${fmtN(r.wm, 2)} m</p>
     <table><thead><tr><th>Código</th><th>Ud</th><th>Descripción</th><th>Medición</th><th>Precio</th><th>Importe</th></tr></thead><tbody>
-    ${r.rows.map(x => `<tr><td>${esc(x.c)}</td><td>${esc(x.u)}</td><td>${esc(x.d)}</td><td class="n">${fmtN(x.med, 2)}</td><td class="n">${fmtN(x.p, 2)}</td><td class="n">${fmtN(x.med * x.p, 2)}</td></tr>`).join('')}</tbody>
+    ${r.rows.map(x => `<tr><td>${esc(x.c)}</td><td>${esc(x.u)}</td><td>${esc(niceD(x.d))}</td><td class="n">${fmtN(x.med, 2)}</td><td class="n">${fmtN(x.p, 2)}</td><td class="n">${fmtN(x.med * x.p, 2)}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td colspan="5">PEM</td><td class="n">${fmtN(r.pem, 2)} €</td></tr><tr><td colspan="5">GG ${GG} % + BI ${BI} %</td><td class="n">${fmtN(r.gg + r.bi, 2)} €</td></tr>
     <tr><td colspan="5">IVA ${IVA} %</td><td class="n">${fmtN(iva, 2)} €</td></tr><tr><td colspan="5"><b>Presupuesto base de licitación</b></td><td class="n"><b>${fmtN(tot + iva, 2)} €</b></td></tr></tfoot></table>
-    <p class="doc-n">Medición calculada sobre el eje y el inventario de la red provincial. Presupuesto orientativo; precios según catálogo configurado.</p></div>`;
+    <p class="doc-n">Medición calculada sobre el eje y el inventario de la red provincial. Presupuesto orientativo. Precios de la Base de precios de apoyo de la DGC (Orden Circular 4/2023, julio de 2023)${COEF !== 1 ? `, actualizados con un coeficiente ${fmtN(COEF, 3)}` : ''}${r.rows.some(x => x.pOver != null) ? '; algunos precios modificados por el usuario' : ''}.</p></div>`;
   printPages([html], 'A4', `Medición ${st.mat}`, true);
 }
 

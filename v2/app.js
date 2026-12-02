@@ -786,14 +786,15 @@ map.on('zoomend', () => S.ov.pk && renderLegend());
    Panel de información
    ================================================================ */
 const panel = $('#panel'), pbody = $('#panel-body');
-function openPanel(html) {
+function openPanel(html, wide) {
   pbody.innerHTML = html;
+  panel.classList.toggle('wide', !!wide); document.body.classList.toggle('panel-wide', !!wide);
   panel.hidden = false; panel.scrollTop = 0;
   if (isMobile()) { closeLayers(); panel.classList.remove('full'); }
   document.body.classList.add('panel-open', 'sheet-open');
 }
 function closePanel() {
-  panel.hidden = true; hiLayer.clearLayers(); markLayer.clearLayers();
+  panel.hidden = true; document.body.classList.remove('panel-wide'); hiLayer.clearLayers(); markLayer.clearLayers();
   document.body.classList.remove('panel-open');
   if ($('#layers').hidden) document.body.classList.remove('sheet-open');
 }

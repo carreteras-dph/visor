@@ -156,7 +156,7 @@ h2 { font-size: 12px; font-weight: 650; color: var(--muted); margin: 18px 0 8px;
 .lg-bar b { display: block; height: 100%; border-radius: 2px; }
 
 #panel, #layers { position: fixed; z-index: 950; overflow: auto; overscroll-behavior: contain; }
-#panel { left: 12px; top: calc(var(--top) + 12px); width: 370px; max-height: calc(100% - var(--top) - 24px); padding: 14px 16px 16px; }
+#panel { left: 12px; top: calc(var(--top) + 12px); width: 370px; transition: width .15s; max-height: calc(100% - var(--top) - 24px); padding: 14px 16px 16px; }
 #layers { right: 64px; top: calc(var(--top) + 12px); width: 340px; max-height: calc(100% - var(--top) - 24px); padding: 6px 16px 16px; }
 #panel[hidden], #layers[hidden] { display: none; }
 .sheet .close { position: absolute; right: 8px; top: 8px; z-index: 2; }
@@ -328,6 +328,15 @@ body.editing #legend { display: none; }
 .tool:hover { background: var(--soft); border-color: #cfd4da; }
 .tool span { color: var(--muted); font-size: 13px; }
 .md-wrap { overflow-x: auto; margin: 0 -4px; }
+@media (min-width: 721px) { #panel.wide { width: min(580px, calc(100% - 100px)); } body.panel-wide #legend { display: none; } }
+.md-t input.over { border-color: #f08c00; background: #fff9db; }
+.mini-s { height: 26px; font: inherit; font-size: 12px; border: 1px solid var(--line); border-radius: 5px; }
+.md-del { font-size: 11px; color: #c92a2a; }
+.md-add { margin-top: 10px; position: relative; }
+.md-add input { width: 100%; height: 36px; border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; font: inherit; font-size: 13px; }
+#md-res { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; max-height: 260px; overflow-y: auto; }
+#md-res button { display: grid; grid-template-columns: 70px 1fr auto; gap: 8px; align-items: baseline; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: #fff; padding: 6px 4px; font: inherit; font-size: 12.5px; cursor: pointer; }
+#md-res button:hover { background: var(--soft); } #md-res em { font-style: normal; color: var(--muted); white-space: nowrap; }
 input.mini, .ov input.mini { width: 54px !important; flex: none; appearance: auto; accent-color: auto; height: 26px; font: inherit; font-size: 13px; padding: 0 5px; border: 1px solid var(--line); border-radius: 5px; }
 input.mini.n { text-align: right; width: 60px !important; }
 .md-t td:nth-child(3) { min-width: 120px; }
@@ -355,6 +364,8 @@ details.sec summary { cursor: pointer; font-size: 13px; }
 .prof-sp { flex: 1; }
 .prof-info { font-size: 12.5px; color: var(--ink); margin: 6px 0 2px; }
 .prof-info .warn { color: #d9480f; }
+.pf-diag { display: inline; font-size: 12px; } .pf-diag summary { display: inline; cursor: pointer; color: #d9480f; text-decoration: underline; margin-left: 4px; }
+.pf-diag[open] { display: block; background: #fff4e6; border-radius: 6px; padding: 4px 8px; margin-top: 4px; }
 .prof-chart { flex: 1; min-height: 0; position: relative; }
 .prof-chart svg { position: absolute; inset: 0; fill: #000; stroke: none; font: 11px system-ui, sans-serif; }
 .prof-chart .pg { stroke: #eef0f2; stroke-width: 1; } .prof-chart .pt { fill: #5d6773; }

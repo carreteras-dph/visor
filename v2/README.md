@@ -62,13 +62,15 @@ Si la fuente está instalada en el equipo, se usa sin el archivo. Si no, se ve A
   - Cotas del terreno a lo largo del eje, con cota máxima y mínima, subida y bajada, pendiente máxima y los tramos que superan la pendiente indicada.
   - Al pasar el ratón por el gráfico se marca el punto en el mapa.
   - Exporta a CSV con PK, cota y X/Y UTM. Con "A los planos" se pasa a la serie de planos con el perfil incluido.
-  - Cotas del **MDT05 del IGN** (PNOA-LiDAR, malla de 5 m; MDT25 en tramos de más de 30 km), descargadas al momento de la API de coberturas del IDEE (`api-coverages.idee.es`). Si ese servicio no responde, se usa Terrarium (SRTM/EU-DEM, orientativo) y el perfil lo avisa en naranja. La fuente usada figura en el perfil, en el CSV y en la banda del perfil de los planos.
+  - Cotas del **MDT05 del IGN** (PNOA-LiDAR, malla de 5 m; MDT25 en tramos de más de 30 km), descargadas al momento de la API de coberturas del IDEE (`api-coverages.idee.es`, peticiones `subset=x(..),y(..)` en ETRS89 UTM 30). Si ese servicio no responde, se usa Terrarium (SRTM/EU-DEM, orientativo), el perfil lo avisa en naranja y el enlace «¿Por qué?» muestra el motivo exacto (error HTTP, tiempo agotado o bloqueo CORS). La fuente usada figura en el perfil, en el CSV y en la banda del perfil de los planos.
 - **Mediciones**:
   - Entre dos PK (escritos o elegidos en el mapa), calcula la longitud, la superficie y la anchura media a partir del inventario de anchura. También se puede usar una anchura fija.
-  - Muestra el reparto del inventario del tramo.
-  - El catálogo de partidas se puede editar: activar o desactivar partidas, cambiar precios, espesores y dotaciones. El catálogo se guarda en ese navegador.
-  - Calcula el PEM, GG + BI y el IVA.
-  - Exporta a **BC3 (FIEBDC-3, abre en Presto/Arquímedes)** y a CSV, o se imprime. **Los precios son de ejemplo**: hay que poner los del cuadro de precios de la Diputación (`BASE_CAT` en `tools.js`).
+  - Precios de la **Orden Circular 4/2023** (Base de precios de apoyo de la DGC, Anexo 5): los 1.760 precios están en `data/oc4_2023.json`, extraídos del PDF oficial y comprobados uno a uno (en todos cuadra la suma de la partida más el 6 % de costes indirectos con el total).
+  - Partidas tipo de refuerzo de firme: fresado (m²·cm), riego de adherencia (t de emulsión), MBC AC16 SURF S y AC22 BIN S (t, sin betún ni polvo mineral), betún 50/70 y polvo mineral (% sobre la mezcla), doble tratamiento superficial y marca vial acrílica de 10 cm. Espesores, densidades, dotaciones y porcentajes se editan en la propia tabla.
+  - Buscador para añadir cualquier otra partida de la OC por código o texto, con medición por L, 2·L, S, S × espesor o manual.
+  - Coeficiente de actualización de precios (son de julio de 2023) y precios editables; los cambios se recuerdan en ese navegador.
+  - Calcula PEM, GG 13 % + BI 6 % e IVA. Exporta a **BC3** (Presto/Arquímedes, con la descripción larga de cada partida) y a CSV, o se imprime.
+
 ## Asistente (botón «Asistente» junto al buscador)
 
 Responde preguntas sobre la red **solo con los datos del visor** y muestra en el mapa lo que encuentra. Cada respuesta indica qué consulta ha hecho y de qué capa sale.
@@ -82,6 +84,7 @@ Ejemplos de lo que entiende:
 - Coordenadas: "37.25, -6.95" o "684622 4131487".
 - Mapa: "colorea por IMD", "activa catastro", "quita la red natura".
 - Herramientas: "perfil de la HU-3110", "planos de la HU-5101 a 1:2000", "medición de la HU-3101 del 2+000 al 4+500".
+- Con la IA de Chrome, además: "compara la HU-3105 y la HU-3110", "¿cuál es la provincial que más camiones soporta?".
 - "¿Qué puedes hacer?" muestra la lista completa.
 
 Motores (Ajustes del asistente):
