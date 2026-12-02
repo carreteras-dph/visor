@@ -62,7 +62,7 @@ Si la fuente está instalada en el equipo, se usa sin el archivo. Si no, se ve A
   - Cotas del terreno a lo largo del eje, con cota máxima y mínima, subida y bajada, pendiente máxima y los tramos que superan la pendiente indicada.
   - Al pasar el ratón por el gráfico se marca el punto en el mapa.
   - Exporta a CSV con PK, cota y X/Y UTM. Con "A los planos" se pasa a la serie de planos con el perfil incluido.
-  - El terreno es **orientativo**: teselas Terrarium (SRTM/EU-DEM, gratuitas). Para un proyecto hay que usar el MDT05 o MDT02 del IGN (constante `TERRAIN_SRC` en `tools.js`).
+  - Cotas del **MDT05 del IGN** (PNOA-LiDAR, malla de 5 m; MDT25 en tramos de más de 30 km), descargadas al momento de la API de coberturas del IDEE (`api-coverages.idee.es`). Si ese servicio no responde, se usa Terrarium (SRTM/EU-DEM, orientativo) y el perfil lo avisa en naranja. La fuente usada figura en el perfil, en el CSV y en la banda del perfil de los planos.
 - **Mediciones**:
   - Entre dos PK (escritos o elegidos en el mapa), calcula la longitud, la superficie y la anchura media a partir del inventario de anchura. También se puede usar una anchura fija.
   - Muestra el reparto del inventario del tramo.

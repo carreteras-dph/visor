@@ -208,7 +208,7 @@ const TOOLS = [
     label: i => `${i.activar ? 'Activar' : 'Quitar'} capa ${(D.WMS_ALL.find(w => w.id === i.id) || {}).label || i.id}`,
     run({ id, activar }) { const it = D.WMS_ALL.find(w => w.id === id); if (!it) return { error: 'Capa desconocida' };
       D.setWms(it, activar); const cb = document.getElementById('wms-' + id); if (cb) cb.checked = activar; return { ok: true, capa: it.label, organismo: it.org }; } },
-  { name: 'perfil_longitudinal', description: 'Calcula el perfil del terreno a lo largo del eje entre dos PK (cotas, desnivel, pendiente máxima y tramos con pendiente superior a un umbral) y abre el gráfico. El terreno es orientativo (modelo SRTM/EU-DEM).',
+  { name: 'perfil_longitudinal', description: 'Calcula el perfil del terreno a lo largo del eje entre dos PK (cotas, desnivel, pendiente máxima y tramos con pendiente superior a un umbral) y abre el gráfico. Cotas del MDT05 del IGN (5 m) o, si no responde, de un modelo global orientativo.',
     input_schema: { type: 'object', properties: { matricula: { type: 'string' }, pk_inicio: { type: ['string', 'number'] }, pk_fin: { type: ['string', 'number'] }, umbral_pendiente: { type: 'number', description: '% (por defecto 7)' } }, required: ['matricula'] },
     label: i => `Perfil ${normMat(i.matricula)}`,
     async run({ matricula, pk_inicio, pk_fin, umbral_pendiente = 7 }) {
@@ -218,7 +218,7 @@ const TOOLS = [
       T.openProfile(mat, a, b);
       return { matricula: mat, tramo: `${fmtPK(a)}–${fmtPK(b)}`, cota_max_m: Math.round(st.zmax), cota_min_m: Math.round(st.zmin), subida_m: Math.round(st.up), bajada_m: Math.round(st.down),
         pendiente_max_pct: Math.round(st.maxG * 10) / 10, en_pk: fmtPK(st.maxAt || 0),
-        tramos_sobre_umbral: st.steep.slice(0, 30).map(s => ({ pk: `${fmtPK(s.a)}–${fmtPK(s.b)}`, pendiente_pct: Math.round(s.g * 10) / 10 })), fuente: 'Terreno orientativo (SRTM/EU-DEM)' };
+        tramos_sobre_umbral: st.steep.slice(0, 30).map(s => ({ pk: `${fmtPK(s.a)}–${fmtPK(s.b)}`, pendiente_pct: Math.round(s.g * 10) / 10 })), fuente: pts.src, preciso: !!pts.precise };
     } },
   { name: 'abrir_herramienta', description: 'Abre una herramienta del visor ya rellenada: "planos" (serie de planos a escala para imprimir), "perfil" (perfil longitudinal) o "medicion" (medición y presupuesto entre dos PK).',
     input_schema: { type: 'object', properties: { herramienta: { type: 'string', enum: ['planos', 'perfil', 'medicion'] }, matricula: { type: 'string' }, pk_inicio: { type: ['string', 'number'] }, pk_fin: { type: ['string', 'number'] }, escala: { type: 'number', description: 'solo planos: denominador, p. ej. 2000' } }, required: ['herramienta', 'matricula'] },
@@ -271,7 +271,7 @@ const rangeLen = pk => { const [a, c] = String(pk).split('–'); return T.parseP
 const SRC = {
   buscar: 'carreteras, caminos, otras redes, municipios y núcleos', ficha_carretera: 'eje e inventario de la carretera (anuario 2024)', consultar_pk: 'inventario de anchura, pavimento, tráfico y limitaciones',
   filtrar_tramos: 'inventario del visor', estadisticas_red: 'ejes e inventario del visor', red_en_municipio: 'ejes y términos municipales', punto_mas_cercano: 'ejes de la red provincial',
-  perfil_longitudinal: 'terreno orientativo (SRTM/EU-DEM) sobre el eje', listar_limitaciones: 'capa de limitaciones', ranking: 'ejes y capa de tráfico'
+  perfil_longitudinal: 'cotas del terreno sobre el eje', listar_limitaciones: 'capa de limitaciones', ranking: 'ejes y capa de tráfico'
 };
 const OPS = { '>': 'mayor que', '>=': 'mayor o igual que', '<': 'menor que', '<=': 'menor o igual que', '=': 'igual a', '!=': 'distinto de', contiene: 'que contiene' };
 const CAMPO = { imd: 'IMD', imdp: 'IMD de pesados', int: 'intervalo de IMD', cat: 'categoría de pesados', v: 'valor', masa: 'masa máxima', anch: 'anchura máxima', alt: 'altura máxima', zona: 'zona de conservación', razon: 'motivo', ubic: 'ubicación', sis: 'origen del dato', den: 'denominación', tit: 'titular' };
@@ -344,7 +344,7 @@ function answer(name, input, r, focus) {
       `Cotas entre <b>${fmtN(r.cota_min_m)} y ${fmtN(r.cota_max_m)} m</b>; sube ${fmtN(r.subida_m)} m y baja ${fmtN(r.bajada_m)} m`,
       `Pendiente máxima: <b>${fmtN(Math.abs(r.pendiente_max_pct), 1)} %</b> en el PK ${esc(r.en_pk)}`,
       r.tramos_sobre_umbral.length ? `${pl(r.tramos_sobre_umbral.length, 'tramo')} por encima del ${fmtN(input.umbral_pendiente || 7)} %: ${r.tramos_sobre_umbral.slice(0, 6).map(s => `${esc(s.pk)} (${fmtN(s.pendiente_pct, 1)} %)`).join(', ')}${r.tramos_sobre_umbral.length > 6 ? '…' : ''}` : `Ningún tramo supera el ${fmtN(input.umbral_pendiente || 7)} %`]) +
-      '<p class="ai-more">El gráfico está abajo. El terreno es orientativo, no sirve como dato de proyecto.</p>';
+      `<p class="ai-more">El gráfico está abajo. Cotas: ${esc(r.fuente || '')}${r.preciso ? '.' : '. Solo orientativo, no sirve como dato de proyecto.'}</p>`;
     case 'abrir_herramienta': return `<p>He abierto <b>${{ planos: 'la serie de planos', perfil: 'el perfil longitudinal', medicion: 'la medición' }[r.abierta]}</b> de la ${b(r.matricula)} (${esc(r.tramo === 'completa' ? 'completa' : 'PK ' + r.tramo)}${r.escala ? `, escala 1:${fmtN(r.escala)}` : ''}). Ajusta las opciones en el panel.</p>`;
     case 'listar_limitaciones': return r.total ? `<p>${pl(r.total, 'limitación', 'limitaciones')}${input.matricula ? ' en la ' + esc(normMat(input.matricula)) : ' en la red provincial'}:</p>` +
       ul(r.limitaciones.slice(0, 15).map(l => `${b(l.matricula)} PK ${esc(l.pk)}: ${esc(l.motivo || 'limitación')}${l.ubicacion ? ' (' + esc(l.ubicacion) + ')' : ''}${[l.masa && 'masa ' + l.masa, l.anchura && 'anchura ' + l.anchura, l.altura && 'altura ' + l.altura].filter(Boolean).map(x => ' · <b>' + esc(x) + '</b>').join('')}`)) + more(r.total, 15)
@@ -591,7 +591,7 @@ const SYSTEM = () => `Eres el asistente del visor de la red de carreteras y cami
 Reglas:
 - Toda cifra (longitudes, PK, IMD, anchuras, limitaciones, cotas…) debe salir de una función. Nunca inventes ni estimes datos. Si un dato no está en el visor, dilo.
 - Los PK se escriben como 12+300. Indica de qué capa sale la respuesta.
-- La anchura del inventario es por clases (<5, 5–7, >7 m). El terreno del perfil es orientativo.
+- La anchura del inventario es por clases (<5, 5–7, >7 m). Las cotas del perfil vienen del MDT05 del IGN si responde; si no, de un modelo global orientativo (lo indica la función).
 - Usa el mapa: resalta o encuadra lo que respondes. No puedes modificar datos.
 - Formato: párrafos cortos y listas con guiones.
 Fecha de hoy: ${new Date().toLocaleDateString('es-ES')}.`;

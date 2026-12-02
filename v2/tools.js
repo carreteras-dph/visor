@@ -2,7 +2,8 @@
  * Todo se calcula en el navegador a partir de los ejes (referenciación lineal por PK).
  * - Coordenadas de trabajo: ETRS89 UTM 29N (metros) → escala real en los planos.
  * - Terreno: teselas de elevación "Terrarium" (AWS Open Data, SRTM/EU-DEM, gratuitas y con CORS).
- *   Para un perfil de proyecto debe sustituirse por el MDT05 del IGN (ver TERRAIN_SRC).
+ *   El perfil usa primero el MDT05 del IGN (PNOA-LiDAR, malla de 5 m) a través de la API OGC de coberturas del IDEE;
+ *   si no responde, recurre a Terrarium (SRTM/EU-DEM), que es solo orientativo.
  */
 (() => {
 'use strict';
@@ -142,7 +143,7 @@ $('#pick-cancel').onclick = () => { const cb = pickCb; pickEnd(); cb && cb(null)
    Terreno (elevaciones)
    ================================================================ */
 const TERRAIN_SRC = { url: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png', z: 14,
-  name: 'Terreno orientativo (Terrarium: SRTM / EU-DEM, ~10–30 m)' };
+  name: 'Terreno orientativo (Terrarium: SRTM / EU-DEM, ~10–30 m): el MDT del IGN no respondió' };
 const tileCache = new Map();
 function loadTile(z, x, y) {
   const key = z + '/' + x + '/' + y;
@@ -177,17 +178,71 @@ async function elevations(points) {
     return isNaN(v) ? null : v;
   });
 }
-/** Perfil del terreno a lo largo del eje. */
+/* MDT del IGN (OGC API Coverages del IDEE, CoverageJSON). Malla de 5 m (MDT05, PNOA-LiDAR); 25 m para tramos muy largos. */
+const IGN_MDT = { url: 'https://api-coverages.idee.es/collections/EL.ElevationGridCoverage_25830_{r}_PB/coverage',
+  name: { 5: 'MDT05 del IGN (PNOA-LiDAR, malla de 5 m)', 25: 'MDT25 del IGN (malla de 25 m)' } };
+const covCache = new Map();
+function parseCov(j) {
+  const c = j.type === 'CoverageCollection' ? Object.assign({ domain: j.domain }, j.coverages[0]) : j;
+  const dom = c.domain || j.domain, ax = dom.axes;
+  const axis = a => a.values ? { s: a.values[0], e: a.values[a.values.length - 1], n: a.values.length } : { s: a.start, e: a.stop, n: a.num };
+  const X = axis(ax.x || ax.E || ax.lon), Y = axis(ax.y || ax.N || ax.lat);
+  const R = c.ranges[Object.keys(c.ranges)[0]], names = R.axisNames || ['y', 'x'], v = R.values;
+  const yFirst = names[0] === 'y' || names[0] === 'N' || names[0] === 'lat';
+  const get = (ix, iy) => { const q = v[yFirst ? iy * X.n + ix : ix * Y.n + iy]; return q == null || q < -1000 ? NaN : q; };
+  return (x, y) => {
+    const fx = (x - X.s) / ((X.e - X.s) || 1) * (X.n - 1), fy = (y - Y.s) / ((Y.e - Y.s) || 1) * (Y.n - 1);
+    if (fx < 0 || fy < 0 || fx > X.n - 1 || fy > Y.n - 1) return NaN;
+    const x0 = Math.min(Math.floor(fx), X.n - 2), y0 = Math.min(Math.floor(fy), Y.n - 2), tx = fx - x0, ty = fy - y0;
+    return get(x0, y0) * (1 - tx) * (1 - ty) + get(x0 + 1, y0) * tx * (1 - ty) + get(x0, y0 + 1) * (1 - tx) * ty + get(x0 + 1, y0 + 1) * tx * ty;
+  };
+}
+async function fetchCov(r, bb) {
+  const key = r + '|' + bb.join(',');
+  if (!covCache.has(key)) covCache.set(key, (async () => {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 25000);
+    try {
+      const url = IGN_MDT.url.replace('{r}', r) + '?f=json&bbox-crs=' + encodeURIComponent('http://www.opengis.net/def/crs/EPSG/0/25830') + '&bbox=' + bb.map(v => Math.round(v)).join(',');
+      const res = await fetch(url, { signal: ctl.signal }); if (!res.ok) throw new Error('HTTP ' + res.status);
+      return parseCov(await res.json());
+    } finally { clearTimeout(t); }
+  })().catch(e => { covCache.delete(key); throw e; }));
+  return covCache.get(key);
+}
+async function elevationsIGN(points, len) {
+  const r = len > 30000 ? 25 : 5, maxBox = r === 5 ? 600 : 3000, pad = r * 3;
+  const u = points.map(p => UTM.fwd(p.lat, p.lng, 30)); // el MDT peninsular se publica en huso 30 extendido
+  const groups = []; let g = null;
+  u.forEach((q, i) => {
+    if (g && Math.max(g.bb[2], q.x) - Math.min(g.bb[0], q.x) <= maxBox && Math.max(g.bb[3], q.y) - Math.min(g.bb[1], q.y) <= maxBox) {
+      g.idx.push(i); g.bb = [Math.min(g.bb[0], q.x), Math.min(g.bb[1], q.y), Math.max(g.bb[2], q.x), Math.max(g.bb[3], q.y)];
+    } else groups.push(g = { idx: [i], bb: [q.x, q.y, q.x, q.y] });
+  });
+  if (groups.length > 120) throw new Error('Tramo demasiado largo para el MDT05');
+  const out = new Array(points.length).fill(null);
+  let next = 0;
+  const worker = async () => { while (next < groups.length) { const gg = groups[next++];
+    const f = await fetchCov(r, [gg.bb[0] - pad, gg.bb[1] - pad, gg.bb[2] + pad, gg.bb[3] + pad]);
+    gg.idx.forEach(i => { const z = f(u[i].x, u[i].y); out[i] = isNaN(z) ? null : z; }); } };
+  await Promise.all([1, 2, 3, 4].map(worker));
+  return { z: out, src: IGN_MDT.name[r], precise: true };
+}
+/** Perfil del terreno a lo largo del eje: MDT del IGN y, si no responde, Terrarium. */
 async function profileData(mat, a, b) {
   const len = b - a, step = len > 20000 ? 50 : len > 5000 ? 25 : 10;
   const pts = axisSamples(mat, a, b, step);
-  const z = await elevations(pts);
-  const ok = z.filter(v => v != null).length;
-  if (ok < pts.length * 0.5) throw new Error('No se pudo descargar el terreno (sin conexión con el servicio de elevaciones)');
-  // suavizado ligero (media móvil de 3) para quitar ruido del modelo
-  const zs = z.map((v, i) => { const w = [z[i - 1], v, z[i + 1]].filter(x => x != null); return w.length ? w.reduce((s, x) => s + x, 0) / w.length : null; });
+  let r = null;
+  try { r = await elevationsIGN(pts, len); if (r.z.filter(v => v != null).length < pts.length * 0.8) r = null; }
+  catch (e) { console.warn('MDT del IGN no disponible:', e.message); }
+  if (!r) r = { z: await elevations(pts), src: TERRAIN_SRC.name, precise: false };
+  const z = r.z, ok = z.filter(v => v != null).length;
+  if (ok < pts.length * 0.5) throw new Error('No se pudo descargar el terreno (sin conexión con los servicios de elevaciones)');
+  // el modelo global es ruidoso: media móvil de 3; el MDT05 se usa tal cual
+  const zs = r.precise ? z : z.map((v, i) => { const w = [z[i - 1], v, z[i + 1]].filter(x => x != null); return w.length ? w.reduce((s, x) => s + x, 0) / w.length : null; });
   pts.forEach((p, i) => (p.z = zs[i]));
-  return pts.filter(p => p.z != null);
+  const res = pts.filter(p => p.z != null);
+  res.src = r.src; res.precise = r.precise;
+  return res;
 }
 function profileStats(pts, thr = 7) {
   let up = 0, down = 0, maxG = 0, maxAt = null;
@@ -225,7 +280,7 @@ async function openProfile(mat, a, b) {
     <span class="prof-sp"></span>
     <button class="btn" id="pf-csv">CSV</button><button class="btn" id="pf-plan">A los planos</button>
     <button class="icon-btn" id="pf-close" aria-label="Cerrar perfil"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
-    <div id="pf-info" class="prof-info"><span class="spin"></span> Descargando el terreno…</div><div id="pf-chart" class="prof-chart"></div>`;
+    <div id="pf-info" class="prof-info"><span class="spin"></span> Descargando el terreno (MDT05 del IGN)…</div><div id="pf-chart" class="prof-chart"></div>`;
   $('#pf-close').onclick = closeProfile;
   $('#pf-go').onclick = () => openProfile($('#pf-mat').value, parsePK($('#pf-a').value), parsePK($('#pf-b').value));
   $('#pf-mat').onchange = () => openProfile($('#pf-mat').value);
@@ -233,7 +288,7 @@ async function openProfile(mat, a, b) {
   $('#pf-csv').onclick = () => {
     if (!profState) return;
     download(`perfil_${mat}_${fmtPK(a)}-${fmtPK(b)}.csv`.replace(/\+/g, '_'),
-      '﻿PK;PK (m);Cota (m);X UTM29;Y UTM29\n' + profState.pts.map(p => { const u = UTM.fwd(p.lat, p.lng, 29);
+      `﻿Fuente de cotas: ${profState.pts.src}\nPK;PK (m);Cota (m);X UTM29;Y UTM29\n` + profState.pts.map(p => { const u = UTM.fwd(p.lat, p.lng, 29);
         return [fmtPK(p.pk), Math.round(p.pk), p.z.toFixed(2).replace('.', ','), u.x.toFixed(2).replace('.', ','), u.y.toFixed(2).replace('.', ',')].join(';'); }).join('\n'), 'text/csv;charset=utf-8');
   };
   $('#pf-plan').onclick = () => { closeProfile(); openPlanos(mat, a, b, true); };
@@ -248,7 +303,7 @@ function drawProfile(hoverI) {
   const { mat, a, b, pts } = profState, thr = +$('#pf-thr').value || 7, st = profileStats(pts, thr);
   $('#pf-info').innerHTML = `<b>${esc(mat)}</b> · PK ${fmtPK(a)} a ${fmtPK(b)} · cota máx. ${fmtN(st.zmax)} m · mín. ${fmtN(st.zmin)} m ·
     subida ${fmtN(st.up)} m · bajada ${fmtN(st.down)} m · pendiente máx. <b>${fmtN(Math.abs(st.maxG), 1)} %</b> (PK ${fmtPK(st.maxAt || 0)}) ·
-    ${st.steep.length} tramo${st.steep.length === 1 ? '' : 's'} &gt; ${fmtN(thr, 1)} % <span class="muted">· ${esc(TERRAIN_SRC.name)}</span>`;
+    ${st.steep.length} tramo${st.steep.length === 1 ? '' : 's'} &gt; ${fmtN(thr, 1)} % <span class="${pts.precise ? 'muted' : 'warn'}">· ${esc(pts.src || TERRAIN_SRC.name)}</span>`;
   const box = $('#pf-chart'), W = box.clientWidth, H = box.clientHeight, ml = 46, mr = 12, mt = 10, mb = 24;
   const z0 = Math.floor((st.zmin - 5) / 10) * 10, z1 = Math.ceil((st.zmax + 5) / 10) * 10;
   const X = pk => ml + (pk - a) / ((b - a) || 1) * (W - ml - mr), Y = z => mt + (z1 - z) / ((z1 - z0) || 1) * (H - mt - mb);
@@ -541,7 +596,7 @@ function profileBand(x, y, w, h, pts, a, b, thr) {
     const xm = X((gr.a + gr.b) / 2), zm = sub.reduce((m, q) => Math.abs(q.pk - (gr.a + gr.b) / 2) < Math.abs(m.pk - (gr.a + gr.b) / 2) ? q : m, sub[0]).z;
     g += `<text x="${xm}" y="${Y(zm) - 1.5}" text-anchor="middle" class="pf-gr${Math.abs(gr.g) > thr ? ' hi' : ''}">${fmtN(gr.g, 1)}%</text>`;
   });
-  g += `<text x="${x + w - 2}" y="${y + 4.5}" text-anchor="end" class="pf-t">Perfil longitudinal · H 1:${fmtN(Math.round((b - a) * 1000 / cw / 100) * 100)} · V 1:${fmtN(Math.max(100, Math.round((z1 - z0) * 1000 / ch / 50) * 50))}</text>`;
+  g += `<text x="${x + w - 2}" y="${y + 4.5}" text-anchor="end" class="pf-t">Perfil longitudinal${pts.src ? ' · ' + esc(pts.precise ? pts.src.replace(/ \(.*/, '') : 'terreno orientativo') : ''} · H 1:${fmtN(Math.round((b - a) * 1000 / cw / 100) * 100)} · V 1:${fmtN(Math.max(100, Math.round((z1 - z0) * 1000 / ch / 50) * 50))}</text>`;
   return g;
 }
 function cartouche(x, y, w, h, info) {

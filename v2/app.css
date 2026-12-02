@@ -249,6 +249,32 @@ body.panel-open #legend { display: none; }
 .sh.atv  { background: #1d5fbf; color: #fff; border: 1px solid #fff; }
 .sh.aut  { background: #2e8b3d; color: #fff; border: 1px solid #fff; }
 .lbl-ico { background: none; border: 0; }
+/* PK */
+.pk-m { position: absolute; left: 0; top: 0; pointer-events: none; }
+.pk-tick { position: absolute; left: 0; top: -1px; height: 2px; background: #1d232b; transform-origin: 0 50%; border-radius: 1px; box-shadow: 0 0 0 .5px rgba(255,255,255,.7); }
+.pk-tick.km { height: 3px; top: -1.5px; }
+.pk-lab { position: absolute; left: 0; top: 0; white-space: nowrap; }
+.pk-t { font: 600 11px/1 system-ui, sans-serif; color: #1d232b; text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff, 0 0 3px #fff; }
+.pk-t.km { font-size: 12px; font-weight: 800; }
+.pk-h { display: flex; flex-direction: column; align-items: center; min-width: 18px; border: 1.5px solid #1d232b; border-radius: 3px; background: #fff; overflow: hidden;
+  box-shadow: 0 1px 2px rgba(0,0,0,.35); font: 800 11px/1 system-ui, sans-serif; color: #1d232b; }
+.pk-h i { display: block; width: 100%; height: 5px; background: #e03131; }
+.pk-h b { padding: 2px 4px 2px; }
+.pk-style { display: flex; gap: 6px; margin: -2px 0 8px 30px; }
+.pk-style button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: 8px; background: #fff; padding: 4px 6px 5px; font: inherit; font-size: 12px; color: var(--ink); }
+.pk-style button[aria-pressed="true"] { border-color: #1f6feb; background: #f3f8ff; color: #1864ab; font-weight: 600; }
+.pk-style svg { width: 48px; height: 26px; stroke: none; }
+.pk-style svg .r { fill: none; stroke: #ffcc1a; stroke-width: 4; } .pk-style svg .t { stroke: #1d232b; stroke-width: 1.6; }
+.pk-style svg text { font: 800 6px system-ui, sans-serif; fill: #1d232b; stroke: none; }
+.pk-style svg .h { fill: #fff; stroke: #1d232b; stroke-width: 1; } .pk-style svg .hb { fill: #e03131; }
+/* vuelos históricos */
+.hist { margin: 8px 0 4px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--soft); }
+.hist-h { font-size: 13px; margin-bottom: 6px; }
+.hist-tabs { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 4px; align-items: center; scrollbar-width: thin; }
+.hist-tabs span { font-size: 11px; color: var(--muted); flex: none; width: 64px; }
+.hy { flex: none; border: 1px solid var(--line); background: #fff; border-radius: 14px; padding: 3px 9px; font: inherit; font-size: 12.5px; color: var(--ink); }
+.hy[aria-pressed="true"] { background: #1d232b; border-color: #1d232b; color: #fff; }
+.hist small { font-size: 11px; color: var(--muted); }
 .pk-l { position: absolute; transform: translate(6px, -50%); font: 600 11px/1 system-ui, sans-serif; color: #222; white-space: nowrap;
   text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff; }
 .pk-l.km { font-size: 12px; font-weight: 750; }
@@ -328,6 +354,7 @@ details.sec summary { cursor: pointer; font-size: 13px; }
 .prof-head .btn { height: 32px; }
 .prof-sp { flex: 1; }
 .prof-info { font-size: 12.5px; color: var(--ink); margin: 6px 0 2px; }
+.prof-info .warn { color: #d9480f; }
 .prof-chart { flex: 1; min-height: 0; position: relative; }
 .prof-chart svg { position: absolute; inset: 0; fill: #000; stroke: none; font: 11px system-ui, sans-serif; }
 .prof-chart .pg { stroke: #eef0f2; stroke-width: 1; } .prof-chart .pt { fill: #5d6773; }

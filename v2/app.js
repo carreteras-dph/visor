@@ -165,6 +165,14 @@ const STYLE = Object.fromEntries(STYLES.map(s => [s.id, s]));
 
 const IGN = (svc, layer, fmt) => `https://www.ign.es/wmts/${svc}?service=WMTS&request=GetTile&version=1.0.0&layer=${layer}&style=default&tilematrixset=GoogleMapsCompatible&format=${fmt}&tilematrix={z}&tilerow={y}&tilecol={x}`;
 const wmsBase = (url, layers, extra = {}) => () => L.tileLayer.wms(url, { layers, format: 'image/png', transparent: false, maxZoom: 20, ...extra });
+/* vuelos históricos del IGN (servicio pnoa-historico). No todos los años cubren Huelva: si sale en blanco, ese año no se voló la zona */
+const HIST = [2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017, 2016, 2015, 2014, 2013, 2012, 2011, 2010, 2009, 2008, 2007, 2006, 2005, 2004]
+  .map(y => ({ id: 'p' + y, layer: 'PNOA' + y, label: 'PNOA ' + y, short: String(y), grp: 'PNOA' }))
+  .concat([{ id: 'sigpac', layer: 'SIGPAC', label: 'SIGPAC (1997–2003)', short: '1997–2003', grp: 'Anteriores' },
+    { id: 'olistat', layer: 'OLISTAT', label: 'OLISTAT (1997–1998)', short: '1997–1998', grp: 'Anteriores' },
+    { id: 'nac', layer: 'Nacional_1981-1986', label: 'Vuelo Nacional (1981–1986)', short: '1981–1986', grp: 'Anteriores' },
+    { id: 'int', layer: 'Interministerial_1973-1986', label: 'Interministerial (1973–1986)', short: '1973–1986', grp: 'Anteriores' },
+    { id: 'ams', layer: 'AMS_1956-1957', label: 'Vuelo Americano serie B (1956–1957)', short: '1956–1957', grp: 'Anteriores' }]);
 const BASEMAPS = [
   { id: 'osm', name: 'OpenStreetMap', sub: 'Callejero', grey: true,
     make: () => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxNativeZoom: 19, maxZoom: 20, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }) },
@@ -180,14 +188,9 @@ const BASEMAPS = [
     make: wmsBase('https://www.ideandalucia.es/wms/mta10v_2007?', 'mta10v_2007', { attribution: 'IDEAndalucía' }) },
   { id: 'relieve', name: 'Relieve', sub: 'IDEAndalucía', grey: true,
     make: wmsBase('https://www.ideandalucia.es/wms/siose_2013', 'sombreado_siose_2013', { attribution: 'IDEAndalucía' }) },
-  { id: 'h2022', name: 'PNOA 2022', sub: 'Histórico', grey: false,
-    make: wmsBase('https://www.ign.es/wms/pnoa-historico', 'PNOA2022', { version: '1.3.0', attribution: '© IGN' }) },
-  { id: 'h1981', name: 'Vuelo Nacional', sub: '1981 – 1986', grey: false,
-    make: wmsBase('https://www.ign.es/wms/pnoa-historico', 'Nacional_1981-1986', { version: '1.3.0', attribution: '© IGN' }) },
-  { id: 'h1973', name: 'Interministerial', sub: '1973 – 1986', grey: false,
-    make: wmsBase('https://www.ign.es/wms/pnoa-historico', 'Interministerial_1973-1986', { version: '1.3.0', attribution: '© IGN' }) },
-  { id: 'h1956', name: 'Vuelo Americano', sub: '1956 – 1957', grey: false,
-    make: wmsBase('https://www.ign.es/wms/pnoa-historico', 'AMS_1956-1957', { version: '1.3.0', attribution: '© IGN' }) },
+  { id: 'hist', name: 'Ortofotos históricas', sub: 'IGN · elige el vuelo', grey: false,
+    make: () => { const h = HIST.find(x => x.id === S.hist) || HIST[0];
+      return wmsBase('https://www.ign.es/wms/pnoa-historico', h.layer, { version: '1.3.0', attribution: '© IGN · ' + h.label })(); } },
   { id: 'none', name: 'Sin fondo', sub: 'Solo la red', grey: false, make: () => null }
 ];
 
@@ -261,11 +264,12 @@ const WMS = [
 ];
 
 /* ---------- estado persistente ---------- */
-const DEF = { style: 'red', base: 'osm', grey: true, opacity: 100, coords: false, ov: Object.fromEntries(OVERLAYS.map(o => [o.id, o.def])), wms: {} };
+const DEF = { style: 'red', base: 'osm', hist: 'p2024', pkStyle: 'perp', grey: true, opacity: 100, coords: false, ov: Object.fromEntries(OVERLAYS.map(o => [o.id, o.def])), wms: {} };
 const S = Object.assign({}, DEF, store.get('dph-visor-v2', {}));
 S.ov = Object.assign({}, DEF.ov, S.ov || {});
 S.wms = S.wms || {};
-const save = () => store.set('dph-visor-v2', { coords: S.coords, base: S.base, grey: S.grey, opacity: S.opacity, ov: S.ov, wms: S.wms, style: S.style });
+{ const old = { h2022: 'p2022', h1981: 'nac', h1973: 'int', h1956: 'ams' }[S.base]; if (old) { S.base = 'hist'; S.hist = old; } }
+const save = () => store.set('dph-visor-v2', { coords: S.coords, base: S.base, hist: S.hist, pkStyle: S.pkStyle, grey: S.grey, opacity: S.opacity, ov: S.ov, wms: S.wms, style: S.style });
 
 /* ================================================================
    Mapa
@@ -546,26 +550,51 @@ function placeLabels() {
   }
 }
 
+/* PK con raya perpendicular al eje. Dos estilos:
+ *  - perp: el rótulo sigue la dirección de la raya (perpendicular a la carretera), hacia la derecha del sentido de avance
+ *  - hito: en cada km un hito con banda roja; en los hectómetros, su dígito */
+let PKI = null;
+function pkIndex() {
+  if (PKI) return PKI;
+  PKI = new Map(); for (const p of DATA.ppkk.pts) PKI.set(p[2] + '|' + p[3], p);
+  return PKI;
+}
+const uprightDeg = a => { a = ((a % 360) + 360) % 360; return a > 90 && a < 270 ? a - 180 : a; };
 function placePK() {
   pkLayer.clearLayers();
   const z = Z();
   if (!S.ov.pk || z < 13) return;
   if (!DATA.ppkk) { load('ppkk').then(placePK); return; }
-  const b = map.getBounds().pad(0.1), { mats, pts } = DATA.ppkk;
-  const r = RC;
+  const b = map.getBounds().pad(0.1), { mats, pts } = DATA.ppkk, idx = pkIndex();
   const vis = pts.filter(p => b.contains([p[1], p[0]]) && (z >= 16 || p[3] % 1000 === 0));
-  const showLbl = vis.length < 450;
+  if (vis.length > 900) return;
+  const showHm = vis.length < 450, hito = S.pkStyle === 'hito', road = baseW(z) + 4;
   for (const [lng, lat, mi, d] of vis) {
     const km = d % 1000 === 0;
-    L.circleMarker([lat, lng], { renderer: r, radius: km ? 3.5 : 2.2, color: '#fff', weight: 1.2, fillColor: '#222', fillOpacity: 1, interactive: false }).addTo(pkLayer);
-    if (showLbl && (km || z >= 17)) {
-      const txt = km ? (d / 1000) + '' : fmtPK(d);
-      const pt = map.latLngToContainerPoint([lat, lng]), w = (km ? 'PK ' + txt : txt).length * 6.5 + 4;
-      if (!free(pt.x, pt.y, w, 13, 6 + w / 2)) continue;
-      boxes.push({ x: pt.x + 6 + w / 2, y: pt.y, w, h: 13 });
-      L.marker([lat, lng], { pane: 'p-labels', interactive: false, keyboard: false,
-        icon: L.divIcon({ className: 'lbl-ico', html: `<span class="pk-l${km ? ' km' : ''}" title="${esc(mats[mi])}">${esc(km ? 'PK ' + txt : txt)}</span>`, iconSize: [0, 0] }) }).addTo(pkLayer);
+    // dirección del eje en pantalla a partir de los PK vecinos
+    const prev = idx.get(mi + '|' + (d - 100)) || [lng, lat], next = idx.get(mi + '|' + (d + 100)) || [lng, lat];
+    const pa = map.latLngToContainerPoint([prev[1], prev[0]]), pb = map.latLngToContainerPoint([next[1], next[0]]), pt = map.latLngToContainerPoint([lat, lng]);
+    if (pa.equals(pb)) continue;
+    const dir = Math.atan2(pb.y - pa.y, pb.x - pa.x) * 180 / Math.PI, nrm = dir + 90, nr = nrm * Math.PI / 180;
+    const tl = km ? road + 10 : road + 4;
+    let lab = '', bx = null;
+    if (km || (showHm && (hito ? z >= 16 : z >= 17))) {
+      const txt = hito ? (km ? String(d / 1000) : String((d % 1000) / 100)) : km ? 'PK ' + d / 1000 : fmtPK(d);
+      const w = hito && km ? txt.length * 7 + 10 : txt.length * (km ? 7.4 : 6.4) + 4, h = hito && km ? 20 : 12;
+      const rot = hito && km ? uprightDeg(dir) : uprightDeg(nrm);
+      // distancia del centro del rótulo al eje: medio tick + separación + media longitud en la dirección de la normal
+      const along = hito && km ? h / 2 : w / 2, dist = tl / 2 + 3 + along;
+      const cx = pt.x + Math.cos(nr) * dist, cy = pt.y + Math.sin(nr) * dist;
+      const r = rot * Math.PI / 180, bw = Math.abs(w * Math.cos(r)) + Math.abs(h * Math.sin(r)), bh = Math.abs(w * Math.sin(r)) + Math.abs(h * Math.cos(r));
+      if (free(cx, cy, bw, bh)) {
+        bx = { x: cx, y: cy, w: bw, h: bh }; boxes.push(bx);
+        const inner = hito && km ? `<span class="pk-h"><i></i><b>${esc(txt)}</b></span>` : `<span class="pk-t${km ? ' km' : ''}">${esc(txt)}</span>`;
+        lab = `<span class="pk-lab" title="${esc(mats[mi])} PK ${esc(fmtPK(d))}" style="transform:translate(${(cx - pt.x).toFixed(1)}px,${(cy - pt.y).toFixed(1)}px) translate(-50%,-50%) rotate(${rot.toFixed(1)}deg)">${inner}</span>`;
+      } else if (km && z < 15) continue; // en zooms lejanos, sin hueco no se pinta ni la raya
     }
+    const tick = `<span class="pk-tick${km ? ' km' : ''}" style="width:${tl}px;transform:rotate(${nrm.toFixed(1)}deg) translateX(${-tl / 2}px)"></span>`;
+    L.marker([lat, lng], { pane: 'p-labels', interactive: false, keyboard: false,
+      icon: L.divIcon({ className: 'lbl-ico', html: `<span class="pk-m">${tick}${lab}</span>`, iconSize: [0, 0] }) }).addTo(pkLayer);
   }
 }
 
@@ -605,6 +634,7 @@ function setBase(id, userGrey) {
     baseLayer.addTo(map);
   }
   document.querySelectorAll('.bm').forEach(b => b.setAttribute('aria-pressed', b.dataset.id === bm.id));
+  renderHist();
   map.getContainer().classList.toggle('grey', !!S.grey);
   $('#grey').checked = !!S.grey;
 }
@@ -1273,6 +1303,22 @@ $('#styles').addEventListener('click', e => { const c = e.target.closest('.chip'
 
 $('#basemaps').innerHTML = BASEMAPS.map(b => `<button class="bm" data-id="${b.id}" aria-pressed="false">${esc(b.name)}<small>${esc(b.sub)}</small></button>`).join('');
 $('#basemaps').addEventListener('click', e => { const b = e.target.closest('.bm'); if (b) setBase(b.dataset.id); });
+$('#basemaps').insertAdjacentHTML('afterend', '<div id="hist" class="hist" hidden></div>');
+setTimeout(renderHist);
+function renderHist() {
+  const box = $('#hist'); if (!box) return;
+  box.hidden = S.base !== 'hist';
+  const h = HIST.find(x => x.id === S.hist) || HIST[0];
+  const sub = document.querySelector('.bm[data-id="hist"] small'); if (sub) sub.textContent = h.label;
+  if (box.hidden) return;
+  const grp = g => HIST.filter(x => x.grp === g).map(x => `<button type="button" class="hy" data-h="${x.id}" aria-pressed="${x.id === h.id}">${esc(x.short)}</button>`).join('');
+  box.innerHTML = `<div class="hist-h">Vuelo: <b>${esc(h.label)}</b></div>
+    <div class="hist-tabs" role="tablist"><span>PNOA</span>${grp('PNOA')}</div>
+    <div class="hist-tabs"><span>Anteriores</span>${grp('Anteriores')}</div>
+    <small>Si sale en blanco, ese año no se voló esta zona.</small>`;
+  const cur = box.querySelector('[aria-pressed="true"]'); if (cur) cur.scrollIntoView({ block: 'nearest', inline: 'center' });
+}
+$('#basemaps').parentNode.addEventListener('click', e => { const y = e.target.closest('.hy'); if (y) { S.hist = y.dataset.h; setBase('hist', true); } });
 $('#grey').onchange = e => { S.grey = e.target.checked; save(); map.getContainer().classList.toggle('grey', S.grey); };
 $('#bm-opacity').value = S.opacity;
 $('#bm-opacity').oninput = e => { S.opacity = +e.target.value; save(); baseLayer && baseLayer.setOpacity(S.opacity / 100); };
@@ -1281,6 +1327,11 @@ $('#overlays').innerHTML = OVERLAYS.map(o => `<label class="ov"><input type="che
   ${o.sw ? `<span class="sw" style="background:${o.sw}"></span>` : o.poly ? `<span class="sw" style="height:12px;background:${o.poly}"></span>` : o.pt ? `<span class="sw" style="width:10px;height:10px;border-radius:50%;margin:0 6px;background:${o.pt}"></span>` : '<span class="sw"></span>'}
   <span>${esc(o.label)}</span>${o.note ? `<small>${esc(o.note)}</small>` : ''}</label>`).join('');
 OVERLAYS.forEach(o => (document.getElementById('ov-' + o.id).onchange = e => setOverlay(o.id, e.target.checked)));
+document.getElementById('ov-pk').closest('label').insertAdjacentHTML('afterend', `<div class="pk-style" role="radiogroup" aria-label="Estilo de los PK">
+  <button type="button" data-pks="perp" aria-pressed="${S.pkStyle === 'perp'}"><svg viewBox="0 0 40 24"><path d="M2 20 C14 18 24 10 38 4" class="r"/><path d="M17 9 L23 19" class="t"/><text x="25" y="23" transform="rotate(-62 25 23)">PK 5</text></svg>Perpendicular</button>
+  <button type="button" data-pks="hito" aria-pressed="${S.pkStyle === 'hito'}"><svg viewBox="0 0 40 24"><path d="M2 20 C14 18 24 10 38 4" class="r"/><path d="M17 9 L23 19" class="t"/><rect x="24" y="15" width="11" height="9" rx="1.5" class="h"/><rect x="24" y="15" width="11" height="3" class="hb"/></svg>Hito</button></div>`);
+document.querySelector('.pk-style').addEventListener('click', e => { const b = e.target.closest('[data-pks]'); if (!b) return;
+  S.pkStyle = b.dataset.pks; save(); document.querySelectorAll('[data-pks]').forEach(x => x.setAttribute('aria-pressed', x === b)); refreshDecor(); });
 
 $('#wms').innerHTML = WMS.map(g => `<details class="wms-grp" ${g.items.some(it => S.wms[it.id]) ? 'open' : ''}><summary>${esc(g.grp)} <small>${g.items.length}</small></summary>` + g.items.map(it =>
   `<div class="ov-row${it.broken ? ' wms-bad' : ''}"><label class="ov"><input type="checkbox" id="wms-${it.id}" ${S.wms[it.id] && !it.broken ? 'checked' : ''} ${it.broken ? 'disabled' : ''}><span>${esc(it.label)}${it.broken ? ' <small>(no disponible)</small>' : ''}</span></label>
