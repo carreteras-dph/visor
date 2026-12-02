@@ -523,38 +523,45 @@ function followUp(p, text) {
 const NANO_OPTS = { expectedInputs: [{ type: 'text', languages: ['es'] }], expectedOutputs: [{ type: 'text', languages: ['es'] }] };
 const NANO_FUNCS = ['buscar', 'ficha_carretera', 'consultar_pk', 'filtrar_tramos', 'estadisticas_red', 'red_en_municipio', 'punto_mas_cercano', 'mostrar_en_mapa', 'cambiar_tema', 'capa_wms', 'perfil_longitudinal', 'abrir_herramienta', 'listar_limitaciones', 'ranking'];
 const NANO_SCHEMA = { type: 'object', required: ['funcion'], properties: {
-  funcion: { type: 'string', enum: NANO_FUNCS.concat(['ninguna']) }, matricula: { type: 'string' }, pk: { type: 'string' }, pk_inicio: { type: 'string' }, pk_fin: { type: 'string' },
+  funcion: { type: 'string', enum: NANO_FUNCS.concat(['responder', 'ninguna']) }, matricula: { type: 'string' }, pk: { type: 'string' }, pk_inicio: { type: 'string' }, pk_fin: { type: 'string' },
   municipio: { type: 'string' }, texto: { type: 'string' }, capa: { type: 'string', enum: Object.keys(LAYERS) }, campo: { type: 'string' },
   operador: { type: 'string', enum: ['=', '!=', '>', '>=', '<', '<=', 'contiene'] }, valor: { type: 'string' },
   agrupar_por: { type: 'string', enum: ['total', 'zona', 'pavimento', 'anchura', 'intervalo_imd', 'categoria_pesados', 'municipio'] },
-  criterio: { type: 'string', enum: ['longitud', 'imd', 'pesados'] }, orden: { type: 'string', enum: ['mayor', 'menor'] },
+  criterio: { type: 'string', enum: ['longitud', 'imd', 'pesados'] }, orden: { type: 'string', enum: ['mayor', 'menor'] }, n: { type: 'number' },
   tema: { type: 'string', enum: Object.keys(D.STYLE) }, id: { type: 'string', enum: D.WMS_ALL.map(w => w.id) }, activar: { type: 'boolean' },
   herramienta: { type: 'string', enum: ['planos', 'perfil', 'medicion'] }, escala: { type: 'number' }, enfoque: { type: 'string', enum: ['general', 'longitud', 'recorrido', 'trafico', 'anchura', 'pavimento', 'limitaciones', 'aforos'] } } };
-const NANO_SYS = `Interpretas preguntas sobre la red de carreteras provinciales de Huelva y eliges UNA función del visor. Contesta solo con JSON.
+const NANO_SYS = `Ayudas a consultar la red de carreteras provinciales de Huelva. En cada turno eliges el SIGUIENTE paso: una función del visor o "responder" cuando ya tengas los datos. Contesta solo con JSON.
 Funciones:
-- buscar {texto}: buscar carretera, camino, municipio o núcleo por nombre.
+- buscar {texto}: carretera, camino, municipio o núcleo por nombre.
 - ficha_carretera {matricula, enfoque}: datos de una carretera HU- (enfoque: general, longitud, recorrido, trafico, anchura, pavimento, limitaciones, aforos).
-- consultar_pk {matricula, pk}: qué hay en un PK (formato 12+300).
-- filtrar_tramos {capa, campo, operador, valor, matricula?}: tramos que cumplen una condición. Capas y campos: trafico(imd, imdp, cat), anchura(v: '<5','5-7','>7'), pavimento(v: 'A' aglomerado, 'R' riego), limitaciones(masa, anch, alt), carreteras(zona: NORTE/SUR).
-- estadisticas_red {agrupar_por}: km de red total o por zona, pavimento, anchura, intervalo_imd, categoria_pesados, municipio.
-- red_en_municipio {municipio}: carreteras de un término municipal.
-- punto_mas_cercano {lat, lng}: carretera más cercana a unas coordenadas.
-- mostrar_en_mapa {matricula, pk_inicio?, pk_fin?}: ver una carretera o tramo.
-- cambiar_tema {tema}: colorear la red (${Object.keys(D.STYLE).join(', ')}).
-- capa_wms {id, activar}: capas externas (${D.WMS_ALL.map(w => `${w.id}=${w.label}`).join('; ')}).
-- perfil_longitudinal {matricula, pk_inicio?, pk_fin?}: perfil, cotas y pendientes.
+- consultar_pk {matricula, pk}: qué hay en un PK (12+300).
+- filtrar_tramos {capa, campo, operador, valor, matricula?}: trafico(imd, imdp, cat), anchura(v: '<5','5-7','>7'), pavimento(v: 'A' aglomerado, 'R' riego), limitaciones(masa, anch, alt), carreteras(zona: NORTE/SUR).
+- estadisticas_red {agrupar_por}: total, zona, pavimento, anchura, intervalo_imd, categoria_pesados, municipio.
+- red_en_municipio {municipio}.
+- punto_mas_cercano {lat, lng}.
+- mostrar_en_mapa {matricula, pk_inicio?, pk_fin?}.
+- cambiar_tema {tema}: ${Object.keys(D.STYLE).join(', ')}.
+- capa_wms {id, activar}: capas externas (catastro, zi100 inundables, rn2000 red natura, vvpp vías pecuarias, dph, dpmt, magna geología, mdt relieve…).
+- perfil_longitudinal {matricula, pk_inicio?, pk_fin?}.
 - abrir_herramienta {herramienta: planos|perfil|medicion, matricula, pk_inicio?, pk_fin?, escala?}.
-- listar_limitaciones {matricula?}: puentes y gálibos limitados.
-- ranking {criterio: longitud|imd|pesados, orden: mayor|menor}.
-- ninguna: si la pregunta no trata de la red o no se puede responder con estas funciones.
+- listar_limitaciones {matricula?}.
+- ranking {criterio: longitud|imd|pesados, orden: mayor|menor, n?}.
+- responder: ya hay datos suficientes (o la pregunta es un saludo o una duda general sobre el visor).
+- ninguna: la pregunta no trata de la red de carreteras.
+Para comparar o cruzar datos, pide una función por paso (máximo 3). No repitas una consulta ya hecha.
 Ejemplos:
 "¿qué carreteras tienen más de 3000 coches al día?" → {"funcion":"filtrar_tramos","capa":"trafico","campo":"imd","operador":">","valor":"3000"}
-"dime el recorrido de la HU-3110" → {"funcion":"ficha_carretera","matricula":"HU-3110","enfoque":"recorrido"}
-"¿cuál es la provincial con más camiones?" → {"funcion":"ranking","criterio":"pesados","orden":"mayor"}
-"enséñame la red natura" → {"funcion":"capa_wms","id":"rn2000","activar":true}
-"¿qué tal tiempo hace?" → {"funcion":"ninguna"}`;
+"compara la HU-3105 y la HU-3110" (sin consultas) → {"funcion":"ficha_carretera","matricula":"HU-3105","enfoque":"general"}
+(tras consultar las dos fichas) → {"funcion":"responder"}
+"¿qué tiempo hace?" → {"funcion":"ninguna"}`;
+const NANO_WRITER = `Eres el asistente del visor de carreteras de la Diputación de Huelva. Redactas la respuesta para un técnico, en español, natural y breve (máximo 120 palabras), usando SOLO los datos que se te dan.
+Reglas estrictas:
+- No inventes ni calcules cifras nuevas: copia los números tal como aparecen en los datos. Si falta un dato, dilo.
+- Los PK se escriben como 12+300. Las matrículas, como HU-3110.
+- Si te piden una opinión o recomendación, básala solo en los datos y di que es orientativa.
+- Puedes usar una lista con guiones. Sin títulos.`;
 const NANO = {
-  base: null, creating: null,
+  base: null, writer: null, creating: null,
   async status() {
     try { if (typeof LanguageModel === 'undefined') return 'unavailable'; return await LanguageModel.availability(NANO_OPTS); } catch { return 'unavailable'; }
   },
@@ -565,24 +572,71 @@ const NANO = {
       .then(s => (this.base = s)).finally(() => { this.creating = null; });
     return this.creating;
   },
-  async interpret(text, onProgress) {
-    const base = await this.ready(onProgress), s = base.clone ? await base.clone() : base;
-    let out;
-    try { out = await s.prompt(text, { responseConstraint: NANO_SCHEMA }); } finally { if (s !== base && s.destroy) s.destroy(); }
-    let j; try { j = JSON.parse(String(out).replace(/^```json|```$/g, '').trim()); } catch { return null; }
-    if (!j || !j.funcion || j.funcion === 'ninguna' || !NANO_FUNCS.includes(j.funcion)) return null;
-    const { funcion, enfoque, ...input } = j;
-    Object.keys(input).forEach(k => (input[k] === '' || input[k] == null) && delete input[k]);
-    // completa con lo que se lee en la propia pregunta (más fiable que el modelo para matrículas y PK)
-    const e = entities(text), m = e.mats.find(x => x.startsWith('HU-'));
-    if (m && ['ficha_carretera', 'consultar_pk', 'mostrar_en_mapa', 'perfil_longitudinal', 'abrir_herramienta'].includes(funcion)) input.matricula = m;
-    if (funcion === 'consultar_pk' && e.pks.length) input.pk = e.pks[0];
-    if (input.matricula) input.matricula = normMat(input.matricula);
-    if (funcion === 'red_en_municipio' && e.muni) input.municipio = e.muni;
-    if (funcion === 'capa_wms' && input.activar == null) input.activar = true;
-    return { tool: funcion, input, focus: enfoque && enfoque !== 'general' ? enfoque : null, conf: 'ia' };
+  async once(base, text, opts) {
+    const s = base.clone ? await base.clone() : base;
+    try { return await s.prompt(text, opts); } finally { if (s !== base && s.destroy) s.destroy(); }
+  },
+  /* siguiente paso del plan */
+  async next(question, hist, steps, onProgress) {
+    const base = await this.ready(onProgress);
+    const ctx = (hist.length ? 'Conversación previa:\n' + hist.map(h => `- P: ${h.q}\n  R: ${h.a}`).join('\n') + '\n' : '') +
+      (steps.length ? 'Consultas ya hechas:\n' + steps.map((st, i) => `${i + 1}) ${st.tool} ${JSON.stringify(st.input)} → ${brief(st.r)}`).join('\n') + '\n' : 'Aún no hay consultas.\n');
+    const out = await this.once(base, `${ctx}Pregunta: ${question}\nSiguiente paso:`, { responseConstraint: NANO_SCHEMA });
+    let j; try { j = JSON.parse(String(out).replace(/^```json|```$/g, '').trim()); } catch { return { funcion: 'responder' }; }
+    return j || { funcion: 'responder' };
+  },
+  /* redacción de la respuesta a partir de los resultados */
+  async write(question, hist, steps) {
+    if (!this.writer) this.writer = await LanguageModel.create({ ...NANO_OPTS, initialPrompts: [{ role: 'system', content: NANO_WRITER }] });
+    const data = steps.map((st, i) => `Consulta ${i + 1} (${st.tool}${st.input.matricula ? ' ' + st.input.matricula : ''}): ${brief(st.r, 2400)}`).join('\n');
+    const prev = hist.length ? 'Conversación previa:\n' + hist.map(h => `- P: ${h.q}\n  R: ${h.a}`).join('\n') + '\n' : '';
+    return String(await this.once(this.writer, `${prev}Datos del visor:\n${data || '(ninguno)'}\n\nPregunta: ${question}\nRespuesta:`)).trim();
   }
 };
+/* resumen compacto de un resultado para el modelo pequeño */
+function brief(r, max = 900) {
+  const strip = o => Array.isArray(o) ? o.slice(0, 25).map(strip) : o && typeof o === 'object'
+    ? Object.fromEntries(Object.entries(o).filter(([k, v]) => v != null && v !== '' && !['coordenadas', 'nota'].includes(k)).map(([k, v]) => [k, strip(v)])) : o;
+  const t = JSON.stringify(strip(r)); return t.length > max ? t.slice(0, max) + '…' : t;
+}
+/* normaliza la propuesta del modelo con lo que se lee en la pregunta (matrículas, PK, municipios) */
+function fixStep(j, text) {
+  const { funcion, enfoque, ...input } = j;
+  Object.keys(input).forEach(k => (input[k] === '' || input[k] == null) && delete input[k]);
+  const e = entities(text), hus = e.mats.filter(x => x.startsWith('HU-'));
+  if (input.matricula) input.matricula = normMat(input.matricula);
+  if (!input.matricula && hus.length && ['ficha_carretera', 'consultar_pk', 'mostrar_en_mapa', 'perfil_longitudinal', 'abrir_herramienta'].includes(funcion)) input.matricula = hus[0];
+  if (funcion === 'consultar_pk' && e.pks.length && !input.pk) input.pk = e.pks[0];
+  if (funcion === 'red_en_municipio' && e.muni && !findMuni(input.municipio || '')) input.municipio = e.muni;
+  if (funcion === 'capa_wms' && input.activar == null) input.activar = true;
+  return { tool: funcion, input, focus: enfoque && enfoque !== 'general' ? enfoque : null, conf: 'ia' };
+}
+/* comprobación de cifras: todo número o matrícula del texto debe estar en los datos consultados o en la pregunta */
+function numsIn(t) {
+  const out = []; t = String(t);
+  t = t.replace(/\b(?:HU|HV|A|N|H)-\d+\b/gi, ' ');
+  t = t.replace(/\b(\d{1,3})\s*\+\s*(\d{3})\b/g, (_, k, m) => { out.push({ v: +k * 1000 + +m, d: 0 }); return ' '; });
+  for (const m of t.matchAll(/\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?/g)) {
+    let s = m[0]; if (/^\d{1,3}(\.\d{3})+/.test(s)) s = s.replace(/\./g, '');
+    const dec = (s.split(/[.,]/)[1] || '').length; out.push({ v: parseFloat(s.replace(',', '.')), d: dec });
+  }
+  return out;
+}
+function verify(text, steps, question) {
+  const allowed = [];
+  const walk = o => { if (o == null) return; if (typeof o === 'number') { allowed.push(o, o / 1000, o * 1000); return; }
+    if (typeof o === 'string') { numsIn(o).forEach(x => allowed.push(x.v, x.v / 1000)); return; }
+    if (Array.isArray(o)) { allowed.push(o.length); o.forEach(walk); return; }
+    if (typeof o === 'object') { const ks = Object.keys(o); allowed.push(ks.length); ks.forEach(k => walk(o[k])); } };
+  steps.forEach(st => { walk(st.r); walk(st.input); });
+  numsIn(question).forEach(x => allowed.push(x.v));
+  const bad = numsIn(text).filter(x => x.v > 3 && !allowed.some(a => Math.abs(a - x.v) <= 0.5 * Math.pow(10, -x.d) + 1e-9));
+  const mats = (String(text).match(/\b(?:HU|HV)-\d{3,4}\b/gi) || []).map(m => m.toUpperCase());
+  const known = JSON.stringify(steps.map(s => [s.r, s.input])) + ' ' + String(question).toUpperCase().replace(/\b(HU|HV)\s*-?\s*(\d)/g, '$1-$2');
+  const badM = mats.filter(m => !known.includes(m));
+  return { ok: !bad.length && !badM.length, bad: bad.map(x => x.v).concat(badM) };
+}
+const COMPLEX = /compar|diferencia|cual (es )?(mejor|peor)|cual conviene|conviene|prioriz|recomiend|por que|explica|resum|analiza|que opinas|deberia|cual de|ademas|y tambien|frente a|versus|\bvs\b|entre la hu|y la hu|y el hu/;
 
 /* ================================================================
    Claude (opcional): el modelo redacta la respuesta con las funciones
@@ -623,9 +677,9 @@ root.innerHTML = `<div class="ai-head"><b>Asistente</b><span id="ai-mode"></span
   <div class="ai-note" id="ai-note"></div>`;
 document.body.appendChild(root);
 const fab = document.createElement('button');
-fab.className = 'fab'; fab.id = 'b-ai'; fab.title = 'Asistente'; fab.setAttribute('aria-label', 'Asistente');
-fab.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M18 15l.8 2.2 2.2.8-2.2.8L18 21l-.8-2.2-2.2-.8 2.2-.8z"/></svg>';
-$('#tools').insertBefore(fab, $('#b-layers'));
+fab.className = 'ai-top'; fab.id = 'b-ai'; fab.type = 'button'; fab.title = 'Pregunta al asistente'; fab.setAttribute('aria-label', 'Asistente');
+fab.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M18 15l.8 2.2 2.2.8-2.2.8L18 21l-.8-2.2-2.2-.8 2.2-.8z"/></svg><span>Asistente</span>';
+document.querySelector('#topbar .search').insertAdjacentElement('afterend', fab);
 
 const body = $('#ai-body'), inp = $('#ai-in');
 let VIEW = [], HIST = [], busy = false, nanoState = 'unknown';
@@ -659,10 +713,10 @@ async function refreshMode() {
 function badge() {
   const en = engine(), badge = $('#ai-mode');
   if (en === 'claude') { badge.className = 'ai-badge'; badge.textContent = 'Claude'; }
-  else if (en === 'auto' && nanoState !== 'unavailable') { badge.className = 'ai-nano'; badge.textContent = 'IA de Chrome · en tu equipo'; }
+  else if (en === 'auto' && nanoState !== 'unavailable') { badge.className = 'ai-nano'; badge.innerHTML = 'IA de Chrome<span class="ai-x"> · en tu equipo</span>'; }
   else { badge.className = 'ai-basic'; badge.textContent = 'Modo básico'; }
   $('#ai-note').textContent = en === 'claude' ? 'Respuestas generadas por IA (Claude) con los datos del visor. Compruébalas antes de usarlas en un expediente.'
-    : en === 'auto' && nanoState !== 'unavailable' ? 'Las respuestas salen solo de los datos del visor. La IA de Chrome, en este equipo, solo interpreta la pregunta.'
+    : en === 'auto' && nanoState !== 'unavailable' ? 'Las respuestas salen solo de los datos del visor. La IA de Chrome (en este equipo) decide qué consultar y redacta; las cifras se comprueban antes de mostrarlas.'
     : 'Las respuestas salen solo de los datos del visor. Modo básico: entiende las preguntas habituales, sin IA.';
 }
 function welcome() {
@@ -713,6 +767,7 @@ async function runPlan(p, cur) {
   if (!(r && r.error)) CTX = p;
   return true;
 }
+let NHIST = []; // memoria corta para la IA de Chrome: últimas preguntas y respuestas
 async function ask(text) {
   text = String(text || '').trim(); if (!text || busy) return;
   busy = true; inp.value = ''; autosize();
@@ -723,16 +778,16 @@ async function ask(text) {
     await D.ready(); await Promise.all(['anchura', 'pavimento', 'trafico', 'limitaciones', 'aforos', 'municipios', 'nucleos', 'caminos', 'otras_redes'].map(n => load(n).catch(() => null)));
     const en = engine();
     if (en === 'claude') return await askClaude(text, cur);
-    let p = followUp(parse(text), text), via = 'reglas';
+    let p = followUp(parse(text), text);
     const nanoOk = en === 'auto' && nanoState !== 'unavailable' && nanoState !== 'off';
-    if ((!p || p.conf === 'baja') && nanoOk) {
-      cur.html = `<p class="ai-wait"><span class="spin"></span> ${nanoState === 'available' ? 'Interpretando la pregunta…' : 'Preparando la IA de Chrome (solo la primera vez)…'}</p>`; redraw();
-      try {
-        const q = await NANO.interpret(text, f => { cur.html = `<p class="ai-wait"><span class="spin"></span> Descargando la IA de Chrome · ${Math.round(f * 100)} %</p>`; redraw(); });
-        nanoState = 'available';
-        if (q) { p = q; via = 'ia'; }
-      } catch (e) { console.warn('IA de Chrome no disponible:', e && e.message); nanoState = 'unavailable'; badge(); }
+    const complex = COMPLEX.test(norm(text)) || (p && p.multi);
+    // 1) IA de Chrome: preguntas que no encajan en las reglas, o que piden comparar, explicar o recomendar
+    if (nanoOk && (!p || p.conf === 'baja' || complex) && p?.tool !== 'ayuda') {
+      try { if (await agent(text, cur, p)) { cur.meta += ` · ${fmtN((performance.now() - t0) / 1000, 1)} s`; return; } }
+      catch (e) { console.warn('IA de Chrome no disponible:', e && e.message); nanoState = 'unavailable'; badge(); }
+      cur.chips = [];
     }
+    // 2) reglas fijas
     cur.html = '';
     if (p && !p.multi && p.conf === 'baja') { const ok = await runPlan(p, cur); if (!ok) p = null; }
     else if (p && p.multi) { for (const s of p.multi) await runPlan(s, cur); D.highlight(p.multi.flatMap(s => roadExists(s.input.matricula) ? featOf(s.input.matricula, 0, T.roadEnd(s.input.matricula)) : [])); }
@@ -741,10 +796,47 @@ async function ask(text) {
       cur.html = `<p>No sé responder a eso con los datos del visor${nanoOk ? '' : ' en modo básico'}. Prueba con algo como:</p><div class="ai-sug">${SUG.slice(0, 5).map(s => `<button type="button">${esc(s)}</button>`).join('')}</div>
         <p style="margin-top:8px"><button type="button" class="ai-link" data-ai-help>Ver todo lo que puedo responder</button></p>`;
     }
-    if (p) cur.meta = `${cur.src ? 'Fuente: ' + esc(cur.src) + ' · ' : ''}${via === 'ia' ? 'interpretado por la IA de Chrome en tu equipo' : 'interpretado con reglas fijas'} · ${fmtN((performance.now() - t0) / 1000, 1)} s`;
+    if (p) cur.meta = `${cur.src ? 'Fuente: ' + esc(cur.src) + ' · ' : ''}interpretado con reglas fijas · ${fmtN((performance.now() - t0) / 1000, 1)} s`;
   } catch (e) {
     cur.html = `<p class="ai-err">${esc(e.message)}</p>${e.setup ? '<p><button class="btn" type="button" data-ai-set>Abrir ajustes</button></p>' : ''}`;
   } finally { busy = false; redraw(); }
+}
+/* IA de Chrome: hasta 3 consultas encadenadas y redacción comprobada. Devuelve false si no sabe resolverla. */
+async function agent(text, cur, hint) {
+  const wait = t => { cur.html = `<p class="ai-wait"><span class="spin"></span> ${t}</p>`; redraw(); };
+  const prog = f => wait(`Descargando la IA de Chrome (solo la primera vez) · ${Math.round(f * 100)} %`);
+  wait(nanoState === 'available' ? 'Pensando…' : 'Preparando la IA de Chrome…');
+  const steps = [], run = async pl => {
+    const tool = TOOLS.find(t => t.name === pl.tool); if (!tool) return;
+    let r; try { r = await tool.run({ ...pl.input }); } catch (e) { r = { error: e.message }; }
+    cur.chips.push({ t: tool.label(pl.input), err: !!(r && r.error) }); steps.push({ ...pl, r }); redraw();
+  };
+  // las reglas ya entienden las matrículas y PK: si han sacado algo, es el primer paso
+  if (hint && hint.conf !== 'baja') { if (hint.multi) for (const h of hint.multi) await run(h); else if (hint.tool !== 'ayuda') await run(hint); }
+  for (let i = steps.length; i < 4; i++) {
+    const j = await NANO.next(text, NHIST, steps, prog); nanoState = 'available'; badge();
+    if (!j || j.funcion === 'ninguna') { if (!steps.length) return false; break; }
+    if (j.funcion === 'responder' || !NANO_FUNCS.includes(j.funcion)) break;
+    const pl = fixStep(j, text);
+    if (steps.some(st => st.tool === pl.tool && JSON.stringify(st.input) === JSON.stringify(pl.input))) break;
+    wait('Consultando los datos…'); await run(pl);
+  }
+  if (steps.length > 1) D.highlight(steps.flatMap(st => st.input.matricula && roadExists(st.input.matricula) ? featOf(st.input.matricula, 0, T.roadEnd(st.input.matricula)) : []));
+  wait('Redactando…');
+  const tpl = steps.map(st => answer(st.tool, st.input, st.r, st.focus)).join('');
+  let txt = ''; try { txt = await NANO.write(text, NHIST, steps); } catch (e) { console.warn(e); }
+  const chk = txt ? verify(txt, steps, text) : { ok: false, bad: [] };
+  const src = [...new Set(steps.map(st => SRC[st.tool]).filter(Boolean))].join('; ');
+  if (txt && chk.ok) {
+    cur.html = md(txt) + (steps.length ? `<details class="ai-det"><summary>Datos consultados</summary>${tpl}</details>` : '');
+    cur.meta = `${src ? 'Fuente: ' + esc(src) + ' · ' : ''}redactado por la IA de Chrome en tu equipo · cifras comprobadas`;
+  } else if (steps.length) {
+    cur.html = tpl;
+    cur.meta = `${src ? 'Fuente: ' + esc(src) + ' · ' : ''}${txt ? 'la redacción de la IA incluía cifras que no están en los datos y se ha descartado' : 'interpretado por la IA de Chrome en tu equipo'}`;
+  } else return false;
+  const last = steps[steps.length - 1]; if (last && !(last.r && last.r.error)) CTX = last;
+  NHIST = NHIST.concat([{ q: text, a: (chk.ok ? txt : steps.map(st => `${st.tool} ${st.input.matricula || ''}`).join(', ')).slice(0, 300) }]).slice(-2);
+  return true;
 }
 async function askClaude(text, cur) {
   HIST.push({ role: 'user', content: text });
@@ -779,7 +871,7 @@ body.addEventListener('click', e => {
   if (e.target.closest('[data-ai-help]')) { VIEW.push({ role: 'a', chips: [], html: HELP }); return redraw(); }
   const s = e.target.closest('.ai-sug button'); if (s) ask(s.textContent);
 });
-$('#ai-new').onclick = () => { HIST = []; VIEW = []; CTX = null; D.highlight(null); welcome(); };
+$('#ai-new').onclick = () => { HIST = []; VIEW = []; CTX = null; NHIST = []; D.highlight(null); welcome(); };
 $('#ai-set').onclick = settings;
 $('#ai-close').onclick = () => { root.hidden = true; document.body.classList.remove('ai-open'); };
 fab.onclick = async () => {

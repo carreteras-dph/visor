@@ -69,7 +69,7 @@ Si la fuente está instalada en el equipo, se usa sin el archivo. Si no, se ve A
   - El catálogo de partidas se puede editar: activar o desactivar partidas, cambiar precios, espesores y dotaciones. El catálogo se guarda en ese navegador.
   - Calcula el PEM, GG + BI y el IVA.
   - Exporta a **BC3 (FIEBDC-3, abre en Presto/Arquímedes)** y a CSV, o se imprime. **Los precios son de ejemplo**: hay que poner los del cuadro de precios de la Diputación (`BASE_CAT` en `tools.js`).
-## Asistente (botón de la estrella)
+## Asistente (botón «Asistente» junto al buscador)
 
 Responde preguntas sobre la red **solo con los datos del visor** y muestra en el mapa lo que encuentra. Cada respuesta indica qué consulta ha hecho y de qué capa sale.
 
@@ -85,9 +85,14 @@ Ejemplos de lo que entiende:
 - "¿Qué puedes hacer?" muestra la lista completa.
 
 Motores (Ajustes del asistente):
-- **Automático (por defecto).** Las preguntas habituales las resuelve un intérprete de reglas fijas, al instante y en cualquier dispositivo. Si una pregunta no encaja y el navegador es un Chrome de ordenador con la IA integrada (Gemini Nano), esa IA, en el propio equipo, interpreta la pregunta: solo elige qué consulta hacer. El texto de la respuesta sale siempre de plantillas con los datos del visor; la IA nunca escribe cifras. Gratis y sin enviar nada fuera del equipo. La primera vez Chrome descarga el modelo.
+- **Automático (por defecto).**
+  - Las preguntas habituales las resuelve un intérprete de reglas fijas, al instante y en cualquier dispositivo, con respuestas de plantilla.
+  - Si la pregunta no encaja en las reglas, o pide comparar, explicar, resumir o recomendar ("compara la HU-3105 y la HU-3110", "¿qué carretera reforzarías primero?"), y el navegador es un Chrome de ordenador con la IA integrada (Gemini Nano), esa IA trabaja en el propio equipo: encadena hasta 3 consultas y redacta la respuesta en lenguaje natural.
+  - Antes de mostrar la redacción, el visor comprueba que cada cifra y cada matrícula del texto estén en los datos consultados. Si alguna no cuadra, descarta la redacción y muestra los datos tal cual. Debajo de cada respuesta redactada se pueden desplegar los "Datos consultados".
+  - Gratis y sin enviar nada fuera del equipo. La primera vez Chrome descarga el modelo.
+  - Límite: la comprobación garantiza las cifras, no el razonamiento. Una conclusión ("es la más larga") puede estar mal aunque los números sean correctos; por eso se muestran los datos debajo.
 - **Solo modo básico.** Reglas fijas, sin IA.
-- **Claude (opcional).** Con clave propia o con el intermediario de `tools/ai-proxy`. Es el único modo en que la IA redacta la respuesta; tiene coste por consulta.
+- **Claude (opcional).** Con clave propia o con el intermediario de `tools/ai-proxy`. Más capaz en preguntas complejas; tiene coste por consulta.
 
 Las reglas están en `ai.js` (funciones `entities` y `parse`); las respuestas, en `answer`. Si el personal hace preguntas que no entiende, se pueden añadir reglas.
 
