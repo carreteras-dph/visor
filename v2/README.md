@@ -22,7 +22,7 @@ Pasa de ~37 MB a ~3 MB. Al abrir el visor solo se descargan ~0,9 MB; el resto de
 
 ## Qué incluye
 
-- **Estilos** (botones de la barra superior): Red viaria · Conservación · Pavimento · Anchura · Calzada medida · Asfalto medido · Tráfico (IMD) · Tráfico pesado · Limitaciones.
+- **Estilos** (botones de la barra superior): Red viaria · Conservación · Pavimento · Anchura (en la leyenda se elige Inventario, Calzada o Asfalto) · Tráfico (IMD) · Tráfico pesado · Limitaciones.
   La leyenda muestra los km de cada clase.
 - **Ficha de carretera** al pulsar una vía: el PK en el punto pulsado (calculado sobre el eje con INI/FIN), y en ese PK
   el pavimento, la anchura, la IMD, la IMD de pesados y la categoría de tráfico pesado.
@@ -58,7 +58,7 @@ Si la fuente está instalada en el equipo, se usa sin el archivo. Si no, se ve A
 - Se guardan agregados en tramos de 25 m (mediana de las secciones): `data/anchos_pnoa_det.json` (valores por PK) y `data/anchos_pnoa.json` (tramos homogéneos para los estilos «Calzada medida» y «Asfalto medido»).
 - No se mide bajo arbolado, con sombras fuertes, en cruces y en travesías sin línea de borde. Esos huecos se **estiman** cuando se puede (interpolando huecos de hasta 150 m entre tramos medidos parecidos, o con el ancho típico de la carretera bajo arbolado) y se marcan como estimados; en cruces y travesías no se estima y salen en gris como «Sin medida», con el motivo. Resultado en las 111 carreteras (811 km): calzada medida en el 88,7 % y estimada en el 5,0 %; asfalto medido en el 82,0 % y estimado en el 6,7 %.
 - **Control de coherencia** (`tools/anchos/corregir.py`): el asfalto nunca puede ser más estrecho que la calzada. Donde pasaba, se ha descartado el valor estimado (342 tramos y 426 secciones). Si el asfalto supera a la calzada en más de 3 m, el tramo se marca como «dudoso, revisar» (216 tramos y 271 secciones).
-- Se usan en la ficha de la carretera, en la herramienta **Anchos y secciones**, en las **mediciones** (superficie con el asfalto medido tramo a tramo; donde no hay medida, la anchura del inventario) y en el asistente.
+- Se usan en la ficha de la carretera, en la herramienta **Perfiles**, pestaña Transversal,, en las **mediciones** (superficie con el asfalto medido tramo a tramo; donde no hay medida, la anchura del inventario) y en el asistente.
 - Para recalcular con un vuelo PNOA nuevo: `tools/anchos/driver.py` (descarga la ortofoto del WMS del IGN y mide) y `tools/anchos/agg.py` (agrega y escribe los JSON). Al final, `tools/anchos/corregir.py v2/data`.
 
 ## Herramientas (botón del maletín, o desde la ficha de una carretera)
@@ -69,23 +69,15 @@ Si la fuente está instalada en el equipo, se usa sin el archivo. Si no, se ve A
   - Opciones: solape entre hojas, PK cada 100 m, contexto (otras carreteras, caminos, núcleos y términos) y hoja índice.
   - **Perfil longitudinal en cada hoja**: la parte baja de la hoja lleva la banda del perfil, con su guitarra de PK y cotas, y las pendientes.
   - Se imprime con el diálogo del navegador. Elige **"Guardar como PDF"**, márgenes **"Ninguno"** y **"Gráficos de fondo"** activado.
-- **Perfil longitudinal**:
-  - Cotas del terreno a lo largo del eje, con cota máxima y mínima, subida y bajada, pendiente máxima y los tramos que superan la pendiente indicada.
-  - Al pasar el ratón por el gráfico se marca el punto en el mapa.
-  - Exporta a CSV con PK, cota y X/Y UTM. Con "A los planos" se pasa a la serie de planos con el perfil incluido.
-  - Cotas de la **nube de puntos PNOA-LiDAR 2020-21** (suelo), una cada 20 m sobre el eje, tomadas de `data/secciones/`. Los huecos sin puntos de suelo se completan con el MDT05, encajado en sus extremos. Si la carretera tiene poco LiDAR, todo el perfil sale del MDT.
-  - Cotas del **MDT05 del IGN** (PNOA-LiDAR, malla de 5 m; MDT25 en tramos de más de 30 km), descargadas al momento de la API de coberturas del IDEE (`api-coverages.idee.es`, peticiones `subset=x(..),y(..)` en ETRS89 UTM 30). Si ese servicio no responde, se usa Terrarium (SRTM/EU-DEM, orientativo), el perfil lo avisa en naranja y el enlace «¿Por qué?» muestra el motivo exacto (error HTTP, tiempo agotado o bloqueo CORS). La fuente usada figura en el perfil, en el CSV y en la banda del perfil de los planos.
-- **Anchos y secciones**:
-  - Gráfico de calzada y asfalto medidos a lo largo de toda la carretera; al pulsar en él se va a ese PK. Exporta a CSV.
-  - **Secciones transversales** cada 20 m en `data/secciones/<matrícula>.json`, calculadas con la **nube de puntos PNOA-LiDAR 2020-21 de Andalucía** (clase suelo, unos 3,7 puntos/m²), descargada del repositorio abierto de la REDIAM (Junta de Andalucía): perfil del terreno, calzada y asfalto, pendiente transversal de cada lado, bermas, cunetas (ancho × profundidad), taludes de desmonte o terraplén (H:V y altura) y tipo de sección.
-  - El 80 % de las secciones (32.500 de 40.600) salen del LiDAR. En el resto (arbolado muy denso, puentes, obras) no hay suficientes puntos de suelo: la sección sale del MDT05 y el visor la sustituye al abrirla por el **MDT02 del IGN** (malla de 2 m), consultado punto a punto a su servicio WMS.
-  - **Sección tipo** de cada tramo homogéneo (tramos con el mismo tipo de sección de 100 m o más), descrita con los valores medianos.
-- **Perfil libre (nube de puntos)**: perfil del terreno por cualquier alineación (dibujada, transversal a una carretera, a lo largo de ella o por coordenadas).
-  - Fuentes: fichero propio (LAS, LAZ, XYZ/CSV o malla ASC), LiDAR incluido en el visor, MDT02 y MDT05 del IGN. El fichero se lee en el equipo y no se sube a ningún sitio.
-  - Con nube de puntos, cada cota sale de un plano ajustado a los puntos de suelo cercanos, descartando atípicos. Los huecos se marcan como interpolados y se indica la dispersión de los puntos.
-  - Exporta a CSV y a DXF (polilínea 3D en ETRS89 UTM 29N y alzado).
+- **Perfiles**: una sola herramienta con tres pestañas, el mismo gráfico y las mismas exportaciones a CSV y DXF (polilínea 3D en ETRS89 UTM 29N y alzado).
+  - **Longitudinal**: cotas y pendientes a lo largo del eje, con los tramos que superan la pendiente indicada en rojo. «Llevar a planos» lo pasa a la serie de planos.
+  - **Transversal**: sección en un PK con calzada, asfalto, pendientes, bermas, cunetas y taludes; las flechas pasan a la sección siguiente. Debajo, el ancho de toda la carretera: al pulsar en él se va a ese PK.
+  - **Línea libre**: cualquier línea dibujada en el mapa o por coordenadas.
+  - Fuente automática: secciones de la **nube de puntos PNOA-LiDAR 2020-21** (una cada 20 m, en `data/secciones/`); donde no hay puntos de suelo, **MDT02** (consultado punto a punto) o **MDT05** del IGN, y Terrarium solo como último recurso en el longitudinal, con aviso. La fuente usada se indica siempre.
+  - **Opciones avanzadas**: elegir la fuente, el ancho de la transversal o cargar una nube de puntos propia (LAS, LAZ, XYZ/CSV) o una malla ASC. El fichero se lee en el equipo y no se sube. Cada cota sale de un plano ajustado a los puntos de suelo cercanos, sin atípicos; los huecos se marcan como interpolados.
   - Código en `perfiles.js` y `perfiles-worker.js`; el descompresor LAZ (`lib/`) es laz-perf, licencia Apache-2.0.
-- **Mediciones**:
+  - El 80 % de las secciones sale del LiDAR; en el resto (arbolado muy denso, puentes, obras) no hay suficientes puntos de suelo.
+- **Presupuesto** (mediciones):
   - **Superficie a la que se aplica**: planta del tramo con el ancho usado en cada punto, secciones a escala (más estrecha, típica, más ancha y la que se elija en la planta) y la superficie dibujada en el mapa con su ancho real. Se puede aplicar el asfalto o la calzada tramo a tramo, el inventario, o fijar el ancho de una sección. Las figuras salen también al imprimir.
   - Entre dos PK (escritos o elegidos en el mapa), calcula la longitud, la superficie y la anchura media a partir del inventario de anchura. También se puede usar una anchura fija.
   - Precios de la **Orden Circular 4/2026, de 10 de diciembre** (Base de precios ordinarios de la DGC, Anexo 5), que deroga la OC 4/2023. Los 1.867 precios están en `data/oc4_2026.json`, extraídos del PDF oficial con `tools/extraer_oc4_2026.py` y comprobados uno a uno (en todos cuadra la suma de la partida más el 6 % de costes indirectos con el total). Son precios ordinarios: la orden no exime de justificar las unidades determinantes o complejas. La base anterior sigue en `data/oc4_2023.json`, sin uso.

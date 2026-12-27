@@ -221,7 +221,7 @@ const TOOLS = [
     label: i => `${i.activar ? 'Activar' : 'Quitar'} capa ${(D.WMS_ALL.find(w => w.id === i.id) || {}).label || i.id}`,
     run({ id, activar }) { const it = D.WMS_ALL.find(w => w.id === id); if (!it) return { error: 'Capa desconocida' };
       D.setWms(it, activar); const cb = document.getElementById('wms-' + id); if (cb) cb.checked = activar; return { ok: true, capa: it.label, organismo: it.org }; } },
-  { name: 'perfil_longitudinal', description: 'Calcula el perfil del terreno a lo largo del eje entre dos PK (cotas, desnivel, pendiente máxima y tramos con pendiente superior a un umbral) y abre el gráfico. Cotas del MDT05 del IGN (5 m) o, si no responde, de un modelo global orientativo.',
+  { name: 'perfil_longitudinal', description: 'Calcula el perfil del terreno a lo largo del eje entre dos PK (cotas, desnivel, pendiente máxima y tramos con pendiente superior a un umbral) y abre el gráfico. Cotas del LiDAR (nube de puntos) y, donde no hay, del MDT05 del IGN; si no responde, de un modelo global orientativo (lo indica fuente).',
     input_schema: { type: 'object', properties: { matricula: { type: 'string' }, pk_inicio: { type: ['string', 'number'] }, pk_fin: { type: ['string', 'number'] }, umbral_pendiente: { type: 'number', description: '% (por defecto 7)' } }, required: ['matricula'] },
     label: i => `Perfil ${normMat(i.matricula)}`,
     async run({ matricula, pk_inicio, pk_fin, umbral_pendiente = 7 }) {
@@ -358,7 +358,7 @@ function answer(name, input, r, focus) {
       `Pendiente máxima: <b>${fmtN(Math.abs(r.pendiente_max_pct), 1)} %</b> en el PK ${esc(r.en_pk)}`,
       r.tramos_sobre_umbral.length ? `${pl(r.tramos_sobre_umbral.length, 'tramo')} por encima del ${fmtN(input.umbral_pendiente || 7)} %: ${r.tramos_sobre_umbral.slice(0, 6).map(s => `${esc(s.pk)} (${fmtN(s.pendiente_pct, 1)} %)`).join(', ')}${r.tramos_sobre_umbral.length > 6 ? '…' : ''}` : `Ningún tramo supera el ${fmtN(input.umbral_pendiente || 7)} %`]) +
       `<p class="ai-more">El gráfico está abajo. Cotas: ${esc(r.fuente || '')}${r.preciso ? '.' : '. Solo orientativo, no sirve como dato de proyecto.'}</p>`;
-    case 'abrir_herramienta': return `<p>He abierto <b>${{ planos: 'la serie de planos', perfil: 'el perfil longitudinal', medicion: 'la medición', anchos: 'los anchos y las secciones' }[r.abierta]}</b> de la ${b(r.matricula)} (${esc(r.tramo === 'completa' ? 'completa' : 'PK ' + r.tramo)}${r.escala ? `, escala 1:${fmtN(r.escala)}` : ''}). Ajusta las opciones en el panel.</p>`;
+    case 'abrir_herramienta': return `<p>He abierto <b>${{ planos: 'la serie de planos', perfil: 'el perfil longitudinal', medicion: 'el presupuesto', anchos: 'el perfil transversal, con sus anchos' }[r.abierta]}</b> de la ${b(r.matricula)} (${esc(r.tramo === 'completa' ? 'completa' : 'PK ' + r.tramo)}${r.escala ? `, escala 1:${fmtN(r.escala)}` : ''}). Ajusta las opciones en el panel.</p>`;
     case 'listar_limitaciones': return r.total ? `<p>${pl(r.total, 'limitación', 'limitaciones')}${input.matricula ? ' en la ' + esc(normMat(input.matricula)) : ' en la red provincial'}:</p>` +
       ul(r.limitaciones.slice(0, 15).map(l => `${b(l.matricula)} PK ${esc(l.pk)}: ${esc(l.motivo || 'limitación')}${l.ubicacion ? ' (' + esc(l.ubicacion) + ')' : ''}${[l.masa && 'masa ' + l.masa, l.anchura && 'anchura ' + l.anchura, l.altura && 'altura ' + l.altura].filter(Boolean).map(x => ' · <b>' + esc(x) + '</b>').join('')}`)) + more(r.total, 15)
       : `<p>No hay limitaciones${input.matricula ? ' en la ' + esc(normMat(input.matricula)) : ''} en el inventario.</p>`;
@@ -395,7 +395,7 @@ const WMS_KEYS = [
   [/servidumbre de proteccion/, 'dpmtsp'], [/maritimo|\bdpmt\b|deslinde de costas|costas/, 'dpmt'],
   [/clasificacion del suelo|urbanism|suelo urbano|planeamiento general/, 'siuclas'], [/sectores/, 'siusect']
 ].filter(([, id]) => D.WMS_ALL.some(w => w.id === id));
-const THEME_KEYS = [[/pesados|categoria/, 'pesados'], [/\bimd\b|trafico|intensidad/, 'imd'], [/pavimento|firme/, 'pavimento'], [/anchura|ancho/, 'anchura'],
+const THEME_KEYS = [[/(ancho|anchura) de(l| la)? calzada|calzada medida/, 'calmed'], [/(ancho|anchura) de(l| la)? asfalto|asfalto medido/, 'asfmed'], [/pesados|categoria/, 'pesados'], [/\bimd\b|trafico|intensidad/, 'imd'], [/pavimento|firme/, 'pavimento'], [/anchura|ancho/, 'anchura'],
   [/conservacion|zonas?/, 'conservacion'], [/limitacion/, 'limitaciones'], [/red viaria|normal|matricula/, 'red']];
 
 function entities(text) {
@@ -659,7 +659,7 @@ const SYSTEM = () => `Eres el asistente del visor de la red de carreteras y cami
 Reglas:
 - Toda cifra (longitudes, PK, IMD, anchuras, limitaciones, cotas…) debe salir de una función. Nunca inventes ni estimes datos. Si un dato no está en el visor, dilo.
 - Los PK se escriben como 12+300. Indica de qué capa sale la respuesta.
-- La anchura del inventario es por clases (<5, 5–7, >7 m). Las cotas del perfil vienen del MDT05 del IGN si responde; si no, de un modelo global orientativo (lo indica la función).
+- La anchura del inventario es por clases (<5, 5–7, >7 m). Las cotas del perfil vienen del LiDAR y, donde no hay, del MDT05 del IGN; si no responde, de un modelo global orientativo (lo indica la función).
 - Usa el mapa: resalta o encuadra lo que respondes. No puedes modificar datos.
 - Formato: párrafos cortos y listas con guiones.
 Fecha de hoy: ${new Date().toLocaleDateString('es-ES')}.`;
@@ -707,7 +707,7 @@ const HELP = `<p>Respondo <b>solo con los datos del visor</b>. Puedo:</p><ul>
   <li>Municipios: <i>carreteras de Aracena</i></li>
   <li>Coordenadas: <i>37.25, -6.95</i> o UTM <i>684622 4131487</i></li>
   <li>Mapa: <i>colorea por IMD</i>, <i>activa catastro</i>, <i>quita la red natura</i></li>
-  <li>Herramientas: <i>perfil de la HU-3110</i>, <i>planos de la HU-5101 a 1:2000</i>, <i>medición de la HU-3101 del 2+000 al 4+500</i></li></ul>`;
+  <li>Herramientas: <i>perfil de la HU-3110</i>, <i>planos de la HU-5101 a 1:2000</i>, <i>presupuesto de la HU-3101 del 2+000 al 4+500</i>, <i>sección de la HU-3105 en el PK 4+000</i></li></ul>`;
 
 function md(t) {
   const lines = esc(t).split('\n'); let html = '', list = null;

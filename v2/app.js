@@ -162,9 +162,9 @@ const STYLES = [
   { id: 'red', label: 'Red viaria', sw: '#ffcc1a' },
   { id: 'conservacion', label: 'Conservación', cls: 'zona', data: 'carreteras', sw: '#2b8a3e', note: 'Zonas de conservación de carreteras y caminos.' },
   { id: 'pavimento', label: 'Pavimento', cls: 'pav', data: 'pavimento', sw: '#6741d9', note: 'Anuario 2024.' },
-  { id: 'anchura', label: 'Anchura', cls: 'anch', data: 'anchura', sw: '#f2b705', note: 'Anuario 2024.' },
-  { id: 'calmed', label: 'Calzada medida', cls: 'calm', data: 'anchos_pnoa', sw: '#69db7c', note: 'Distancia entre las líneas blancas de borde, medida automáticamente sobre la ortofoto PNOA de máxima actualidad (IGN). Tramos de 25 m.' },
-  { id: 'asfmed', label: 'Asfalto medido', cls: 'asfm', data: 'anchos_pnoa', sw: '#1971c2', note: 'Ancho total pavimentado (calzada más sobreancho exterior a las líneas), medido automáticamente sobre la ortofoto PNOA de máxima actualidad (IGN). Tramos de 25 m.' },
+  { id: 'anchura', label: 'Anchura', seg: 'Inventario', cls: 'anch', data: 'anchura', sw: '#f2b705', note: 'Anuario 2024.' },
+  { id: 'calmed', label: 'Calzada medida', seg: 'Calzada', chip: 'anchura', cls: 'calm', data: 'anchos_pnoa', sw: '#69db7c', note: 'Distancia entre las líneas blancas de borde, medida automáticamente sobre la ortofoto PNOA de máxima actualidad (IGN). Tramos de 25 m.' },
+  { id: 'asfmed', label: 'Asfalto medido', seg: 'Asfalto', chip: 'anchura', cls: 'asfm', data: 'anchos_pnoa', sw: '#1971c2', note: 'Ancho total pavimentado (calzada más sobreancho exterior a las líneas), medido automáticamente sobre la ortofoto PNOA de máxima actualidad (IGN). Tramos de 25 m.' },
   { id: 'imd', label: 'Tráfico (IMD)', cls: 'imd', data: 'trafico', sw: '#f46d43', widthByClass: true, aforos: true, note: 'IMD media del tramo. El grosor crece con la intensidad.' },
   { id: 'pesados', label: 'Tráfico pesado', cls: 'cat', data: 'trafico', sw: '#a50026', note: 'Categorías según la Norma 6.1-IC.' },
   { id: 'limitaciones', label: 'Limitaciones', data: 'limitaciones', sw: '#e03131', note: 'Limitaciones de masa, anchura, altura o longitud.' }
@@ -456,8 +456,9 @@ async function applyStyle(id, opts = {}) {
   if (!STYLE[id]) id = 'red';
   S.style = id; save();
   document.querySelectorAll('.chip').forEach(c => {
-    c.setAttribute('aria-pressed', c.dataset.id === id);
-    if (c.dataset.id === id) c.parentNode.scrollTo({ left: Math.max(0, c.offsetLeft - c.parentNode.offsetLeft - 24), behavior: opts.silent ? 'auto' : 'smooth' });
+    const on = c.dataset.id === (STYLE[id].chip || id);
+    c.setAttribute('aria-pressed', on);
+    if (on) c.parentNode.scrollTo({ left: Math.max(0, c.offsetLeft - c.parentNode.offsetLeft - 24), behavior: opts.silent ? 'auto' : 'smooth' });
   });
   if (!opts.silent) updateHash();
   await buildPromise;
@@ -748,7 +749,9 @@ function kmByClass(geo, key) {
 }
 function renderLegend() {
   const st = STYLE[S.style];
-  $('#legend-title').textContent = st.label;
+  $('#legend-title').textContent = st.seg ? 'Anchura' : st.label;
+  const sg = $('#legend-seg'); sg.hidden = !st.seg;
+  sg.innerHTML = st.seg ? STYLES.filter(x => x.seg).map(x => `<button type="button" data-id="${x.id}" aria-pressed="${x.id === st.id}">${x.seg}</button>`).join('') : '';
   let h = '';
   if (S.style === 'red' && DATA.carreteras) {
     const tot = DATA.carreteras.features.reduce((s, f) => s + (f.properties.fin - f.properties.ini), 0);
@@ -898,11 +901,9 @@ async function showRoad(mat, ll, feat, limFeat, pkFix) {
     ${coordsSec(at)}
     <div class="actions"><button class="btn primary" data-fit="${esc(mat)}">${ICON.fit}Ver carretera completa</button>${extLinks(at, pk != null ? { mat, pk } : null)}</div>
     <div class="sec"><h4>Herramientas</h4><div class="actions" style="margin-top:4px">
-      <button class="btn" data-tool="planos" data-mat="${esc(mat)}">Serie de planos</button>
-      <button class="btn" data-tool="perfil" data-mat="${esc(mat)}">Perfil longitudinal</button>
-      <button class="btn" data-tool="medicion" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Medición</button>
-      <button class="btn" data-tool="anchos" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Anchos y secciones</button>
-      <button class="btn" data-tool="perfil-libre" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Perfil libre</button></div></div>`);
+      <button class="btn" data-tool="perfil" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Perfiles</button>
+      <button class="btn" data-tool="medicion" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Presupuesto</button>
+      <button class="btn" data-tool="planos" data-mat="${esc(mat)}">Planos</button></div></div>`);
   const [pav, anc, tra, lim, afo, amd] = await Promise.all(['pavimento', 'anchura', 'trafico', 'limitaciones', 'aforos', 'anchos_pnoa_det'].map(n => load(n).catch(() => null)));
   if (!document.getElementById('here')) return;
   const sp = segAt(pav, mat, pk), sa = segAt(anc, mat, pk), stf = segAt(tra, mat, pk);
@@ -916,7 +917,12 @@ async function showRoad(mat, ll, feat, limFeat, pkFix) {
     <dt>IMD pesados</dt><dd>${t.imdp != null ? fmtN(t.imdp) + ' veh/día' : '—'}</dd>
     <dt>Categoría pesados</dt><dd>${tagC('cat', t.cat)}</dd>
     <dt>Dato de tráfico</dt><dd>${esc(t.sis || '—')}${stf ? ` <span class="muted">· tramo ${fmtPK(t.ini)} – ${fmtPK(t.fin)}</span>` : ''}</dd>
-  </dl>`;
+  </dl><div id="here-sec"></div>`;
+  if (pk != null && window.DPH_TOOLS) window.DPH_TOOLS.loadSecciones(mat).then(sec => {
+    const box = document.getElementById('here-sec'); if (!box || !sec) return;
+    const q = sec.s.reduce((m, x) => (!m || Math.abs(x.pk - pk) < Math.abs(m.pk - pk) ? x : m), null); if (!q || Math.abs(q.pk - pk) > 30) return;
+    box.innerHTML = `<button type="button" class="sec-mini" data-tool="anchos" data-mat="${esc(mat)}" data-pk="${Math.round(pk)}">${window.DPH_TOOLS.medSecSvg(q)}<span>Sección transversal en el PK ${fmtPK(q.pk)} ›</span></button>`;
+  });
   const ls = (lim ? lim.features : []).filter(f => f.properties.mat === mat).sort((a, b) => a.properties.ini - b.properties.ini);
   $('#lims').innerHTML = ls.length ? `<ul class="list">${ls.map(f => {
     const q = f.properties, hit = (limFeat && limFeat === f) || (pk != null && pk >= q.ini - 20 && pk <= q.fin + 20);
@@ -939,11 +945,12 @@ function anchoHere(amd, mat, pk) {
   const t = anchoAt(amd, mat, pk);
   if (!amd) return '';
   const e = t && t[5] ? t[5] : '--';
-  const mk = (v, f) => (v == null ? '<span class="muted">sin medida</span>' : fmtN(v, 2) + ' m' + (f && f !== '-' ? ` <span class="muted">(estimado${f === 'i' ? ' entre tramos medidos' : ', valor típico de la carretera'})</span>` : ''));
-  const obs = t && t[4] && (t[2] == null || t[3] == null) ? `<br><span class="muted">${esc(amd.obs[t[4]] || '')}</span>` : '';
-  return `<dt>Calzada medida</dt><dd>${t ? mk(t[2], e[0]) : '<span class="muted">sin dato</span>'} <span class="muted">· entre líneas de borde</span></dd>
-    <dt>Asfalto medido</dt><dd>${t ? mk(t[3], e[1]) : '<span class="muted">sin dato</span>'}${t ? ` <span class="muted">· tramo ${fmtPK(t[0])} – ${fmtPK(t[1])} · PNOA</span>` : ''}${obs}${t && t[6] ? '<br><span class="warn-t">Ancho dudoso, revisar: supera a la calzada en más de 3 m</span>' : ''}</dd>
-    <dd class="wnote" style="grid-column:1/-1"><b>Calzada</b>: entre las líneas blancas de borde. <b>Asfalto</b>: todo el pavimento, incluido lo que queda por fuera de las líneas.</dd>`;
+  if (!t) return '<dt>Ancho medido</dt><dd class="muted">sin dato</dd>';
+  const mk = (n, v, f) => `${n} ${v == null ? '<span class="muted">sin medida</span>' : `<b>${fmtN(v, 2)} m</b>${f !== '-' ? ' <span class="muted">(est.)</span>' : ''}`}`;
+  const why = t[4] && (t[2] == null || t[3] == null) ? amd.obs[t[4]] : '';
+  return `<dt>Ancho medido</dt><dd>${mk('Calzada', t[2], e[0])} · ${mk('Asfalto', t[3], e[1])} <button type="button" class="i-btn" data-info aria-label="Qué es cada ancho">i</button>
+      <span class="wnote" hidden><b>Calzada</b>: entre las líneas blancas de borde. <b>Asfalto</b>: todo el pavimento, incluido lo que queda por fuera de las líneas. Medido en la ortofoto PNOA, tramo ${fmtPK(t[0])} – ${fmtPK(t[1])}; «est.» es un valor estimado.${why ? ' Sin medida: ' + esc(why) + '.' : ''}</span>
+      ${t[6] ? '<br><span class="warn-t">Dudoso, revisar: el asfalto supera a la calzada en más de 3 m</span>' : ''}</dd>`;
 }
 function nearestPK(mat, ll) {
   if (!DATA.ppkk) return null;
@@ -1326,8 +1333,8 @@ document.addEventListener('keydown', e => { if (e.key === '/' && document.active
 /* ================================================================
    Interfaz: chips, capas, hojas en móvil
    ================================================================ */
-$('#styles').innerHTML = STYLES.map(s => `<button class="chip" data-id="${s.id}" aria-pressed="false"><i style="background:${s.sw}"></i>${esc(s.label)}</button>`).join('');
-$('#styles').addEventListener('click', e => { const c = e.target.closest('.chip'); if (c) { applyStyle(c.dataset.id); c.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } });
+$('#styles').innerHTML = STYLES.filter(s => !s.chip).map(s => `<button class="chip" data-id="${s.id}" aria-pressed="false"><i style="background:${s.sw}"></i>${esc(s.label)}</button>`).join('');
+$('#styles').addEventListener('click', e => { const c = e.target.closest('.chip'); if (c) { applyStyle(c.dataset.id === 'anchura' && STYLE[S.style].seg ? S.style : c.dataset.id); c.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } });
 
 $('#basemaps').innerHTML = BASEMAPS.map(b => `<button class="bm" data-id="${b.id}" aria-pressed="false">${esc(b.name)}<small>${esc(b.sub)}</small></button>`).join('');
 $('#basemaps').addEventListener('click', e => { const b = e.target.closest('.bm'); if (b) setBase(b.dataset.id); });
@@ -1402,6 +1409,7 @@ document.querySelectorAll('.sheet').forEach(sh => {
 // Leyenda plegable (plegada por defecto en móvil)
 const legend = $('#legend');
 if (isMobile()) legend.classList.add('collapsed');
+$('#legend-seg').onclick = e => { const b = e.target.closest('button'); if (b) applyStyle(b.dataset.id); };
 $('#legend-toggle').onclick = () => { legend.classList.toggle('collapsed'); $('#legend-toggle').setAttribute('aria-expanded', !legend.classList.contains('collapsed')); };
 
 /* ---------- URL: #zoom/lat/lng/estilo (compatible con el visor anterior) ---------- */
@@ -1421,6 +1429,7 @@ function readHash() {
 addEventListener('hashchange', () => { const h = readHash(); if (h) { map.setView(h.ll, h.z); if (h.style && h.style !== S.style) applyStyle(h.style, { silent: true }); } });
 
 /* ---------- API para el editor ---------- */
+document.addEventListener('click', e => { const b = e.target.closest('[data-info]'); if (b) { const n = b.parentNode.querySelector('.wnote'); if (n) n.hidden = !n.hidden; } });
 window.DPH = { $, esc, fmtPK, fmtN, fmtLen, toast, busy, DATA, load, map, S, CLS, STYLE, EDIT, L_, RC, UTM, NET, fitFeatures, closeLayers,
   openPanel, closePanel, highlight, pin, refreshData, applyStyle, setOverlay, geomLength, projectOn, pointAt, pkOnSegment,
   partsOf, haversine, isMobile, reorder, gotoPK, showRoad, setWms, WMS_ALL, ready: () => buildPromise };

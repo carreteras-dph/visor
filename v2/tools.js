@@ -310,91 +310,11 @@ function profileStats(pts, thr = 7) {
   return { zmin: Math.min(...zs), zmax: Math.max(...zs), up, down, maxG, maxAt, grades, steep: grades.filter(g => Math.abs(g.g) > thr) };
 }
 
-/* ================================================================
-   1. Perfil longitudinal (panel inferior)
-   ================================================================ */
-const prof = $('#prof');
-let profState = null, profMarker = null;
-async function openProfile(mat, a, b) {
-  await D.ready();
-  mat = mat || mats()[0];
-  const end = roadEnd(mat);
-  a = isNaN(a) || a == null ? 0 : a; b = isNaN(b) || b == null ? end : Math.min(b, end);
-  prof.hidden = false; document.body.classList.add('prof-open');
-  prof.innerHTML = `<div class="prof-head"><b>Perfil longitudinal</b>
-    <select id="pf-mat" aria-label="Carretera">${matOptions(mat)}</select>
-    <label>PK <input id="pf-a" value="${fmtPK(a)}" size="7"></label><label>a <input id="pf-b" value="${fmtPK(b)}" size="7"></label>
-    <label>Pend. &gt; <input id="pf-thr" type="number" value="${LS.get('dph-thr', 7)}" step="0.5" style="width:56px"> %</label>
-    <button class="btn" id="pf-go">Calcular</button>
-    <span class="prof-sp"></span>
-    <button class="btn" id="pf-csv">CSV</button><button class="btn" id="pf-plan">A los planos</button>
-    <button class="icon-btn" id="pf-close" aria-label="Cerrar perfil"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
-    <div id="pf-info" class="prof-info"><span class="spin"></span> Preparando las cotas (LiDAR y MDT del IGN)…</div><div id="pf-chart" class="prof-chart"></div>`;
-  $('#pf-close').onclick = closeProfile;
-  $('#pf-go').onclick = () => openProfile($('#pf-mat').value, parsePK($('#pf-a').value), parsePK($('#pf-b').value));
-  $('#pf-mat').onchange = () => openProfile($('#pf-mat').value);
-  $('#pf-thr').onchange = e => { LS.set('dph-thr', +e.target.value); profState && drawProfile(); };
-  $('#pf-csv').onclick = () => {
-    if (!profState) return;
-    download(`perfil_${mat}_${fmtPK(a)}-${fmtPK(b)}.csv`.replace(/\+/g, '_'),
-      `﻿Fuente de cotas: ${profState.pts.src}\nPK;PK (m);Cota (m);X UTM29;Y UTM29\n` + profState.pts.map(p => { const u = UTM.fwd(p.lat, p.lng, 29);
-        return [fmtPK(p.pk), Math.round(p.pk), p.z.toFixed(2).replace('.', ','), u.x.toFixed(2).replace('.', ','), u.y.toFixed(2).replace('.', ',')].join(';'); }).join('\n'), 'text/csv;charset=utf-8');
-  };
-  $('#pf-plan').onclick = () => { closeProfile(); openPlanos(mat, a, b, true); };
-  highlight(axisParts(mat, a, b).map(p => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: p.coords } })));
-  try {
-    const pts = await profileData(mat, a, b);
-    profState = { mat, a, b, pts };
-    drawProfile();
-  } catch (err) { $('#pf-info').textContent = err.message; }
-}
-function drawProfile(hoverI) {
-  const { mat, a, b, pts } = profState, thr = +$('#pf-thr').value || 7, st = profileStats(pts, thr);
-  $('#pf-info').innerHTML = `<b>${esc(mat)}</b> · PK ${fmtPK(a)} a ${fmtPK(b)} · cota máx. ${fmtN(st.zmax)} m · mín. ${fmtN(st.zmin)} m ·
-    subida ${fmtN(st.up)} m · bajada ${fmtN(st.down)} m · pendiente máx. <b>${fmtN(Math.abs(st.maxG), 1)} %</b> (PK ${fmtPK(st.maxAt || 0)}) ·
-    ${st.steep.length} tramo${st.steep.length === 1 ? '' : 's'} &gt; ${fmtN(thr, 1)} % <span class="${pts.precise ? 'muted' : 'warn'}">· ${esc(pts.src || TERRAIN_SRC.name)}</span>
-    ${pts.precise ? '' : `<details class="pf-diag"><summary>¿Por qué?</summary>${esc(pts.diag || '')}${pts.diagUrl ? ` · <a href="${esc(pts.diagUrl)}" target="_blank" rel="noopener">abrir la petición al IGN en otra pestaña</a> (si ahí se ven datos, el servicio funciona pero no deja leerlos desde una web: CORS)` : ''}</details>`}`;
-  const box = $('#pf-chart'), W = box.clientWidth, H = box.clientHeight, ml = 46, mr = 12, mt = 10, mb = 24;
-  const z0 = Math.floor((st.zmin - 5) / 10) * 10, z1 = Math.ceil((st.zmax + 5) / 10) * 10;
-  const X = pk => ml + (pk - a) / ((b - a) || 1) * (W - ml - mr), Y = z => mt + (z1 - z) / ((z1 - z0) || 1) * (H - mt - mb);
-  const line = pts.map((p, i) => (i ? 'L' : 'M') + X(p.pk).toFixed(1) + ' ' + Y(p.z).toFixed(1)).join('');
-  const ystep = niceStep((z1 - z0) / 4), xstep = niceStep((b - a) / Math.max(2, Math.floor(W / 120)), true);
-  let grid = '';
-  for (let v = Math.ceil(z0 / ystep) * ystep; v <= z1; v += ystep) grid += `<line x1="${ml}" x2="${W - mr}" y1="${Y(v)}" y2="${Y(v)}" class="pg"/><text x="${ml - 6}" y="${Y(v) + 4}" text-anchor="end" class="pt">${v}</text>`;
-  for (let v = Math.ceil(a / xstep) * xstep; v <= b; v += xstep) grid += `<line x1="${X(v)}" x2="${X(v)}" y1="${mt}" y2="${H - mb}" class="pg"/><text x="${X(v)}" y="${H - 6}" text-anchor="middle" class="pt">${fmtPK(v)}</text>`;
-  const steep = st.steep.map(s => { const sub = pts.filter(p => p.pk >= s.a && p.pk <= s.b);
-    return `<path d="${sub.map((p, i) => (i ? 'L' : 'M') + X(p.pk).toFixed(1) + ' ' + Y(p.z).toFixed(1)).join('')}" class="psteep"/>`; }).join('');
-  let hov = '';
-  if (hoverI != null) {
-    const p = pts[hoverI], g = st.grades.find(g => p.pk >= g.a && p.pk <= g.b);
-    const tx = Math.min(X(p.pk) + 10, W - 170);
-    hov = `<line x1="${X(p.pk)}" x2="${X(p.pk)}" y1="${mt}" y2="${H - mb}" class="phl"/><circle cx="${X(p.pk)}" cy="${Y(p.z)}" r="4.5" class="phc"/>
-      <rect x="${tx}" y="${mt + 2}" width="160" height="36" rx="5" class="ptip"/><text x="${tx + 8}" y="${mt + 17}" class="ptt">PK ${fmtPK(p.pk)} · cota ${fmtN(p.z, 1)} m</text>
-      <text x="${tx + 8}" y="${mt + 32}" class="ptt2">pendiente ${g ? fmtN(g.g, 1) : '—'} %</text>`;
-  }
-  box.innerHTML = `<svg width="${W}" height="${H}">${grid}<path d="${line}L${X(pts[pts.length - 1].pk)} ${H - mb}L${X(pts[0].pk)} ${H - mb}Z" class="parea"/>
-    <path d="${line}" class="pline"/>${steep}${hov}</svg>`;
-  const svg = box.firstChild;
-  svg.onmousemove = e => {
-    const r = svg.getBoundingClientRect(), pk = a + (e.clientX - r.left - ml) / (W - ml - mr) * (b - a);
-    let bi = 0; for (let i = 0; i < pts.length; i++) if (Math.abs(pts[i].pk - pk) < Math.abs(pts[bi].pk - pk)) bi = i;
-    drawProfile(bi);
-    const p = pts[bi];
-    if (!profMarker) profMarker = L.circleMarker([p.lat, p.lng], { radius: 7, color: '#fff', weight: 3, fillColor: '#1f6feb', fillOpacity: 1, interactive: false }).addTo(map);
-    else profMarker.setLatLng([p.lat, p.lng]);
-  };
-  svg.onmouseleave = () => { profMarker && map.removeLayer(profMarker); profMarker = null; drawProfile(); };
-}
 function niceStep(raw, pk) {
   const p = Math.pow(10, Math.floor(Math.log10(raw || 1))), n = raw / p;
   const s = (n < 1.5 ? 1 : n < 3.5 ? 2 : n < 7.5 ? 5 : 10) * p;
   return pk ? Math.max(100, s) : Math.max(1, s);
 }
-function closeProfile() {
-  prof.hidden = true; document.body.classList.remove('prof-open'); profState = null;
-  profMarker && map.removeLayer(profMarker); profMarker = null; highlight(null);
-}
-addEventListener('resize', () => profState && !prof.hidden && drawProfile());
 
 /* ================================================================
    2. Serie de planos
@@ -864,7 +784,7 @@ function plantaSvg(st, runs, marks) {
 }
 /** Sección a escala con el ancho que entra en el presupuesto rellenado. Misma escala horizontal en todas, para compararlas. */
 function medSecSvg(q, w) {
-  const W = 250, H = 128, half = Math.max(7, w / 2 + 1.5, (q.asf || 0) / 2 + 1.5), s = (W - 12) / (2 * half), base = 66;
+  const W = 250, H = w == null ? 104 : 128, half = Math.max(7, (w || 0) / 2 + 1.5, (q.asf || 0) / 2 + 1.5), s = (W - 12) / (2 * half), base = 66;
   const oc = q.a1 != null && q.a2 != null ? (q.a1 + q.a2) / 2 : q.c1 != null && q.c2 != null ? (q.c1 + q.c2) / 2 : 0;
   const xs = q.x.map(v => v - oc), zAt = o => { for (let i = 1; i < xs.length; i++) if (xs[i] >= o) { const t = (o - xs[i - 1]) / ((xs[i] - xs[i - 1]) || 1); return q.z[i - 1] + (q.z[i] - q.z[i - 1]) * t; } return q.z[q.z.length - 1]; };
   const z0 = zAt(0), X = o => W / 2 + o * s, Y = z => Math.max(44, Math.min(H - 14, base - (z - z0) * s));
@@ -873,10 +793,10 @@ function medSecSvg(q, w) {
   const dim = (a, b, y, col, txt) => `<path d="M${X(a)},${y - 3}v6M${X(b)},${y - 3}v6M${X(a)},${y}H${X(b)}" stroke="${col}" stroke-width="1.4" fill="none"/><text x="${X((a + b) / 2)}" y="${y - 3}" text-anchor="middle" style="fill:${col};font-weight:600">${txt}</text>`;
   const side = (e1, e2, v) => e1 != null && e2 != null && Math.abs(e2 - e1 - v) < 0.6 ? [e1 - oc, e2 - oc] : [-v / 2, v / 2];
   return `<svg viewBox="0 0 ${W} ${H}" class="an-chart" role="img" aria-label="Sección en el PK ${fmtPK(q.pk)}">
-    <polygon points="${T.join(' ')} ${W},${H} 0,${H}" fill="#f3ece6" stroke="none"/><polygon points="${A.join(' ')} ${B.join(' ')}" fill="#1f6feb" fill-opacity=".75" stroke="none"/>
+    <polygon points="${T.join(' ')} ${W},${H} 0,${H}" fill="#f3ece6" stroke="none"/>${w == null ? '' : `<polygon points="${A.join(' ')} ${B.join(' ')}" fill="#1f6feb" fill-opacity=".75" stroke="none"/>`}
     <polyline points="${T.join(' ')}" fill="none" stroke="#5c3d2e" stroke-width="1.3"/>
     ${q.asf != null ? dim(...side(q.a1, q.a2, q.asf), 13, '#c05f00', 'asfalto ' + fmtN(q.asf, 2)) : ''}${q.cal != null ? dim(...side(q.c1, q.c2, q.cal), 31, '#0b7285', 'calzada ' + fmtN(q.cal, 2)) : ''}
-    <text x="${W / 2}" y="${H - 3}" text-anchor="middle" style="fill:#1f6feb;font-weight:700">se aplica ${fmtN(w, 2)} m</text></svg>`;
+    ${w == null ? '' : `<text x="${W / 2}" y="${H - 3}" text-anchor="middle" style="fill:#1f6feb;font-weight:700">se aplica ${fmtN(w, 2)} m</text>`}</svg>`;
 }
 /** Secciones representativas del tramo: la más estrecha, la típica, la más ancha y la elegida. */
 function pickSecs(st, runs, sec) {
@@ -918,7 +838,7 @@ function renderMedicion(zoom) {
   const bar = (obj, cls) => Object.entries(obj).sort((x, y) => y[1] - x[1]).map(([k, m]) => {
     const it = cls && CLS[cls].items.find(i => i.v === k);
     return `<div class="lg"><span class="sw" style="background:${it ? it.c : '#c3c8ce'};height:8px"></span>${esc(it ? it.l + (it.d ? ' · ' + it.d : '') : k)}<span class="v">${fmtN(m)} m</span></div>`; }).join('');
-  openPanel(`<div class="ph"><div><h3>Medición · ${esc(st.mat)}</h3><p>${esc(roadInfo(st.mat).den || '')}</p></div></div>
+  openPanel(`<div class="ph"><div><h3>Presupuesto · ${esc(st.mat)}</h3><p>${esc(roadInfo(st.mat).den || '')}</p></div></div>
     <form id="md-form" class="ed-form">
       <div class="ef-row"><label class="ef"><span>Carretera</span><select id="md-mat">${matOptions(st.mat)}</select></label></div>
       <div class="ef-row"><label class="ef"><span>Desde PK</span><input id="md-a" value="${fmtPK(st.a)}"></label><label class="ef"><span>Hasta PK</span><input id="md-b" value="${fmtPK(st.b)}"></label></div>
@@ -1068,15 +988,6 @@ async function loadSecciones(mat) {
   catch { secCache[mat] = null; }
   return secCache[mat];
 }
-let anState = null;
-async function openAnchos(mat, pk) {
-  await D.ready(); await Promise.all(['anchos_pnoa_det', 'anchura'].map(n => load(n).catch(() => null)));
-  mat = mat || mats()[0];
-  clearTools();
-  const sec = await loadSecciones(mat);
-  anState = { mat, pk: pk == null || isNaN(pk) ? 0 : pk, sec };
-  renderAnchos(true);
-}
 function anSummary(r) {
   const c = r.filter(t => t[2] != null).map(t => t[2]).sort((a, b) => a - b), a = r.filter(t => t[3] != null).map(t => t[3]).sort((a, b) => a - b);
   const med = v => v.length ? v[Math.floor(v.length / 2)] : null, L = r.reduce((s, t) => s + (t[1] - t[0]), 0) || 1;
@@ -1107,40 +1018,19 @@ function anChart(r, sel, end, sec) {
 }
 const fmtP = v => (v == null ? '—' : (v > 0 ? '+' : '') + fmtN(v, 1) + ' %');
 const fmtT = v => (v == null ? '—' : v >= 20 ? 'vertical' : fmtN(v, 1) + ':1');
-function secSvg(q) {
-  const W = 540, H = 210, ml = 30, mr = 8, mt = 12, mb = 22, iw = W - ml - mr, ih = H - mt - mb;
-  const xs = q.x, zs = q.z, xmin = -15, xmax = 15;
-  const zc = zs.filter((z, i) => xs[i] >= xmin && xs[i] <= xmax), zmid = (Math.min(...zc) + Math.max(...zc)) / 2;
-  // misma escala horizontal y vertical (×2 en vertical para que se lea el bombeo)
-  const zr = Math.max(...zc) - Math.min(...zc), sx = iw / (xmax - xmin), ex = Math.max(0.25, Math.min(2, (ih - 24) / ((zr || 1) * sx))), sz = sx * ex, half = ih / 2 / sz;
-  const X = v => ml + (v - xmin) * sx, Z = v => mt + ih / 2 - (v - zmid) * sz;
-  const pts = xs.map((v, i) => X(v).toFixed(1) + ',' + Z(zs[i]).toFixed(1)).join(' ');
-  const zAt = o => { for (let i = 1; i < xs.length; i++) if (xs[i] >= o) { const t = (o - xs[i - 1]) / ((xs[i] - xs[i - 1]) || 1); return zs[i - 1] + (zs[i] - zs[i - 1]) * t; } return zs[zs.length - 1]; };
-  const band = (a, b, col, h) => a == null || b == null ? '' : `<line x1="${X(a)}" x2="${X(b)}" y1="${Z(Math.max(zAt(a), zAt(b))) - h}" y2="${Z(Math.max(zAt(a), zAt(b))) - h}" stroke="${col}" stroke-width="3"/>`;
-  const dim = (a, b, txt, h) => a == null || b == null ? '' : `<text x="${(X(a) + X(b)) / 2}" y="${Z(Math.max(zAt(a), zAt(b))) - h - 4}" text-anchor="middle" fill="#495057">${txt}</text>`;
-  const grid = []; for (let v = -15; v <= 15; v += 5) grid.push(`<line x1="${X(v)}" x2="${X(v)}" y1="${mt}" y2="${mt + ih}" stroke="#f1f3f5"/><text x="${X(v)}" y="${H - 7}" text-anchor="middle">${v}</text>`);
-  for (let k = -3; k <= 3; k++) { const z = Math.round(zmid) + k; if (Math.abs(z - zmid) < half) grid.push(`<line x1="${ml}" x2="${W - mr}" y1="${Z(z)}" y2="${Z(z)}" stroke="#f1f3f5"/><text x="${ml - 3}" y="${Z(z) + 3}" text-anchor="end">${z}</text>`); }
-  return `<svg viewBox="0 0 ${W} ${H}" class="an-chart" role="img" aria-label="Sección transversal">
-    ${grid.join('')}<polyline points="${pts}" fill="none" stroke="#5c3d2e" stroke-width="1.8"/>
-    ${band(q.a1, q.a2, '#e67700', 7)}${band(q.c1, q.c2, '#0b7285', 13)}
-    ${dim(q.c1, q.c2, q.cal != null ? 'calzada ' + fmtN(q.cal, 2) + ' m' : '', 13)}
-    <text x="${W - mr}" y="${mt + 8}" text-anchor="end" fill="#868e96">escala vertical ×${fmtN(ex, 1)} · cotas en m</text></svg>`;
-}
-function secBlock(q, fuente, tipo) {
+/** Datos de una sección: anchos, pendientes, bermas, cunetas y taludes. */
+function secInfo(q, tipo) {
   const m = v => (v == null ? '—' : fmtN(v, 2) + ' m');
   const tal = v => v ? (v[0] > 0 ? 'desmonte ' : 'terraplén ') + (v[1] ? '≈ ' + fmtT(v[1]) + ', ' : '') + 'h ≈ ' + fmtN(Math.abs(v[0]), 1) + ' m' : '—';
-  return `${secSvg(q)}
-    <dl class="kv"><dt>Tipo</dt><dd>${esc(q.tipo || '—')}</dd><dt>Calzada / asfalto</dt><dd>${m(q.cal)} / ${m(q.asf)}${q.du ? ' <span class="warn-t">(dudoso, revisar)</span>' : ''}</dd>
+  return `<dl class="kv"><dt>Tipo</dt><dd>${esc(q.tipo || '—')}</dd>
       ${q.pi != null || q.pd != null ? `<dt>Pendiente transversal</dt><dd>izq. ${fmtP(q.pi)} · dcha. ${fmtP(q.pd)}</dd>` : ''}
       ${q.bi != null || q.bd != null ? `<dt>Berma o arcén</dt><dd>izq. ${m(q.bi)} · dcha. ${m(q.bd)}</dd>` : ''}
       ${q.ci || q.cd ? `<dt>Cuneta</dt><dd>izq. ${q.ci ? fmtN(q.ci[0], 1) + ' × ' + fmtN(q.ci[1], 2) + ' m' : '—'} · dcha. ${q.cd ? fmtN(q.cd[0], 1) + ' × ' + fmtN(q.cd[1], 2) + ' m' : '—'}</dd>` : ''}
-      <dt>Talud izquierdo</dt><dd>${tal(q.ti)}</dd><dt>Talud derecho</dt><dd>${tal(q.td)}</dd></dl>
-    ${tipo ? `<div class="sec"><h4>Sección tipo del tramo · PK ${fmtPK(tipo.ini)} – ${fmtPK(tipo.fin)}</h4><p style="margin:0">${esc(tipo.desc)}</p></div>` : ''}
-    <p class="muted" style="font-size:12px" id="an-src">${esc(fuente || '')}</p>`;
+      <dt>Talud izquierdo</dt><dd>${tal(q.ti)}</dd><dt>Talud derecho</dt><dd>${tal(q.td)}</dd>
+      ${tipo ? `<dt>Sección tipo</dt><dd>${esc(tipo.desc)} <span class="muted">PK ${fmtPK(tipo.ini)} – ${fmtPK(tipo.fin)}</span></dd>` : ''}</dl>`;
 }
 /* Sección con el MDT02 del IGN (LiDAR 2ª cobertura, malla de 2 m), consultada punto a punto al WMS del MDT (GetFeatureInfo, con CORS). */
 const MDT02 = 'https://servicios.idee.es/wms-inspire/mdt';
-const mdt02Cache = new Map();
 async function mdt02Z(x, y) {
   const u = `${MDT02}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetFeatureInfo&LAYERS=EL.ElevationGridCoverage&QUERY_LAYERS=EL.ElevationGridCoverage&STYLES=&CRS=EPSG:25830&BBOX=${(x - 1).toFixed(2)},${(y - 1).toFixed(2)},${(x + 1).toFixed(2)},${(y + 1).toFixed(2)}&WIDTH=3&HEIGHT=3&I=1&J=1&INFO_FORMAT=application/json`;
   const r = await fetch(u); if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1156,98 +1046,30 @@ function mdtSide(xs, zs, e, sg) {
   for (let a = 0; a <= iMax; a++) for (let b = a + 2; b <= iMax; b++) best = Math.max(best, Math.abs(pts[b][1] - pts[a][1]) / (pts[b][0] - pts[a][0]));
   return [Math.round(h * 10) / 10, best > 0 ? Math.round(10 / best) / 10 : null];
 }
-async function liveMdt02(q, tipo) {
-  if (!q.ll || !q.n) return;
-  const key = q.ll.join(',');
-  let res = mdt02Cache.get(key);
-  if (!res) {
-    const src = document.getElementById('an-src'); if (src) src.innerHTML = '<span class="spin"></span> Consultando el MDT02 del IGN (malla de 2 m)…';
-    // normal en UTM 30 a partir de dos puntos en UTM 29
-    const c29 = UTM.fwd(q.ll[0], q.ll[1], 29), p2 = UTM.inv(c29.x + q.n[0] * 10, c29.y + q.n[1] * 10, 29);
-    const c = UTM.fwd(q.ll[0], q.ll[1], 30), d = UTM.fwd(p2.lat, p2.lng, 30), L0 = Math.hypot(d.x - c.x, d.y - c.y) || 1;
-    const nx = (d.x - c.x) / L0, ny = (d.y - c.y) / L0, xs = [];
-    for (let o = -16; o <= 16; o += 2) xs.push(o);  // una cota por celda de 2 m
-    const zs = new Array(xs.length).fill(null); let next = 0;
-    const worker = async () => { while (next < xs.length) { const i = next++; try { zs[i] = await mdt02Z(c.x + nx * xs[i], c.y + ny * xs[i]); } catch { zs[i] = null; } } };
-    await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map(worker));
-    const ok = zs.filter(v => v != null).length;
-    if (ok < xs.length * 0.7) { res = { error: true }; }
-    else {
-      for (let i = 0; i < zs.length; i++) if (zs[i] == null) { const a = zs.slice(0, i).reverse().find(v => v != null), b = zs.slice(i + 1).find(v => v != null); zs[i] = a != null && b != null ? (a + b) / 2 : (a ?? b); }
-      res = { xs, zs };
-    }
-    mdt02Cache.set(key, res);
-  }
-  const box = document.getElementById('an-secbox');
-  if (!box || !anState || !anState.cur || anState.cur.pk !== q.pk) return;
-  if (res.error) { const src = document.getElementById('an-src'); if (src) src.textContent = 'No se pudo consultar el MDT02 del IGN; se muestra el MDT05.'; return; }
-  const e1 = q.a1 ?? q.c1 ?? -2.5, e2 = q.a2 ?? q.c2 ?? 2.5;
-  const ti = mdtSide(res.xs, res.zs, e1, -1), td = mdtSide(res.xs, res.zs, e2, 1);
-  const hi = (ti || [0])[0], hd = (td || [0])[0];
-  const q2 = { ...q, x: res.xs, z: res.zs.map(v => Math.round(v * 100) / 100), ti, td,
-    tipo: !ti && !td ? 'A nivel' : hi >= 0 && hd >= 0 ? 'Desmonte' : hi <= 0 && hd <= 0 ? 'Terraplén' : 'Media ladera' };
-  box.innerHTML = secBlock(q2, 'Terreno: MDT02 del IGN (LiDAR de la 2.ª cobertura, malla de 2 m), consultado ahora en su servicio WMS. Anchos: ortofoto PNOA. Sin cunetas ni bombeo, que necesitan la nube de puntos.', tipo);
-}
 const estTxt = (t, i, det) => (t[5] && t[5][i] !== '-' ? ` <span class="muted">(${esc((det.est || {})[t[5][i]] || 'estimado')})</span>` : '');
-function renderAnchos(zoom) {
-  const st = anState, det = DATA.anchos_pnoa_det, r = det && det.r[st.mat] ? det.r[st.mat] : [], end = roadEnd(st.mat);
-  const t = r.find(q => st.pk >= q[0] - 0.5 && st.pk <= q[1] + 0.5);
-  const sm = anSummary(r), m = v => (v == null ? '—' : fmtN(v, 2) + ' m');
-  const sec = st.sec, q = sec ? sec.s.reduce((b, x) => (!b || Math.abs(x.pk - st.pk) < Math.abs(b.pk - st.pk) ? x : b), null) : null;
-  const tipo = sec && sec.tipos ? sec.tipos.find(x => st.pk >= x.ini && st.pk <= x.fin) : null;
-  st.cur = q;
-  openPanel(`<div class="ph"><div><h3>Anchos y secciones</h3><p>Medidos sobre la ortofoto PNOA${sec ? ' y el LiDAR' : ''}</p></div></div>
-    <form class="ed-form" onsubmit="return false"><div class="ef-row"><label class="ef"><span>Carretera</span><select id="an-mat">${matOptions(st.mat)}</select></label>
-      <label class="ef" style="max-width:120px"><span>PK</span><input id="an-pk" value="${fmtPK(st.pk)}"></label></div></form>
-    ${r.length ? `<div class="kpis"><div class="kpi"><small>Calzada (mediana)</small><b>${m(sm.cm)}</b></div><div class="kpi"><small>Asfalto (mediana)</small><b>${m(sm.am)}</b></div><div class="kpi"><small>Medido</small><b>${fmtN(sm.pa, 0)} %</b></div></div>
-    <div class="sec"><h4>Ancho a lo largo de la carretera</h4>${anChart(r, st.pk, end, sec)}
-      <div class="lg-inline"><span><i style="background:#0b7285"></i>Calzada entre líneas de borde</span><span><i style="background:#e67700"></i>Asfalto total</span><span><i style="background:repeating-linear-gradient(90deg,#868e96 0 3px,transparent 3px 6px)"></i>Estimado (huecos cortos o arbolado)</span><span><i style="background:#ffe3e3"></i>Sin dato</span></div>
-      <p class="muted" style="font-size:12px;margin:4px 0 0">Pulsa en el gráfico para ir a ese PK. Calzada: ${m(sm.cmin)} a ${m(sm.cmax)} · asfalto: ${m(sm.amin)} a ${m(sm.amax)}.</p></div>
-    <div class="sec"><h4>En el PK ${fmtPK(st.pk)}</h4><dl class="kv">
-      <dt>Calzada</dt><dd>${t ? m(t[2]) + estTxt(t, 0, det) : '—'}</dd><dt>Asfalto</dt><dd>${t ? m(t[3]) + estTxt(t, 1, det) : '—'}${t ? ` <span class="muted">· tramo ${fmtPK(t[0])} – ${fmtPK(t[1])}</span>` : ''}</dd>
-      ${t && t[6] ? '<dt>Aviso</dt><dd class="warn-t">Ancho dudoso, revisar: el asfalto supera a la calzada en más de 3 m</dd>' : ''}
-      ${t && t[4] && (t[2] == null || t[3] == null) ? `<dt>Observación</dt><dd>${esc(det.obs[t[4]] || '')}</dd>` : ''}</dl><p class="wnote"><b>Calzada</b>: entre las líneas blancas de borde. <b>Asfalto</b>: todo el pavimento, incluido lo que queda por fuera de las líneas; por eso es igual o mayor.</p></div>`
-    : '<div class="sec"><p class="muted">Todavía no hay anchos medidos para esta carretera.</p></div>'}
-    <div class="sec"><h4>Sección transversal${q ? ' · PK ' + fmtPK(q.pk) : ''}</h4>
-      ${q ? `<div id="an-secbox">${secBlock(q, q.src === 'mdt' ? 'Terreno: en esta sección no hay suficientes puntos LiDAR de suelo (arbolado denso, puente u obra); se usa el MDT05 del IGN mientras se consulta el MDT02.' : sec.fuente, tipo)}</div>
-        <div class="actions" style="margin-top:4px"><button class="btn" id="an-prev">◀ Anterior</button><button class="btn" id="an-next">Siguiente ▶</button></div>`
-      : `<p class="muted">Las secciones transversales de esta carretera todavía no están calculadas.</p>`}</div>
-    <div class="actions"><button class="btn" id="an-csv">Descargar CSV</button></div>`, true);
-  const chart = $('#an-chart rect[data-iw]');
-  if (chart) chart.onclick = e => { const b = chart.getBoundingClientRect(), f = (e.clientX - b.left) / b.width; anState.pk = Math.round(f * end); renderAnchos(); };
-  $('#an-mat').onchange = e => openAnchos(e.target.value, 0);
-  $('#an-pk').onchange = e => { const v = parsePK(e.target.value); if (!isNaN(v)) { anState.pk = Math.max(0, Math.min(end, v)); renderAnchos(); } };
-  const stepSec = d => { const i = sec.s.indexOf(q), n = sec.s[Math.max(0, Math.min(sec.s.length - 1, i + d))]; anState.pk = n.pk; renderAnchos(); };
-  if ($('#an-prev')) { $('#an-prev').onclick = () => stepSec(-1); $('#an-next').onclick = () => stepSec(1); }
-  if (q) liveMdt02(q, tipo);
-  $('#an-csv').onclick = () => {
-    const rows = [['PK inicio', 'PK fin', 'Calzada entre líneas (m)', 'Asfalto total (m)', 'Observación'].join(';')]
-      .concat(r.map(t => [fmtPK(t[0]), fmtPK(t[1]), t[2] == null ? '' : fmt2(t[2]), t[3] == null ? '' : fmt2(t[3]), t[6] ? 'dudoso: el asfalto supera a la calzada en más de 3 m' : (t[2] == null || t[3] == null) && t[4] ? det.obs[t[4]] : ''].join(';')));
-    if (sec) rows.push('', ['PK sección', 'Tipo', 'Calzada (m)', 'Asfalto (m)', 'Pte. izq. (%)', 'Pte. dcha. (%)', 'Berma izq. (m)', 'Berma dcha. (m)', 'Talud izq.', 'Talud dcha.'].join(';'),
-      ...sec.s.map(x => [fmtPK(x.pk), x.tipo || '', x.cal == null ? '' : fmt2(x.cal), x.asf == null ? '' : fmt2(x.asf), x.pi == null ? '' : fmtN(x.pi, 1), x.pd == null ? '' : fmtN(x.pd, 1), x.bi == null ? '' : fmt2(x.bi), x.bd == null ? '' : fmt2(x.bd),
-        x.ti ? (x.ti[0] > 0 ? 'D ' : 'T ') + fmtT(x.ti[1]) : '', x.td ? (x.td[0] > 0 ? 'D ' : 'T ') + fmtT(x.td[1]) : ''].join(';')));
-    download(`anchos_${st.mat}.csv`, '\ufeff' + rows.join('\r\n'), 'text/csv;charset=utf-8');
-  };
-  // marcador en el mapa
-  medLayer.clearLayers();
-  const ll = axisPoint(st.mat, st.pk);
-  if (ll) { L.circleMarker(ll, { radius: 7, color: '#d6336c', weight: 3, fillColor: '#fff', fillOpacity: 1 }).addTo(medLayer);
-    highlight(segs(st.mat)); if (zoom) map.fitBounds(L.latLngBounds(segs(st.mat).flatMap(f => partsOf(f.geometry)[0].map(c => [c[1], c[0]]))), { paddingTopLeft: [610, 20], paddingBottomRight: [20, 20] });
-    else if (!map.getBounds().pad(-0.1).contains(ll)) map.panTo(ll); }
+/** CSV con los anchos cada 25 m y las secciones cada 20 m de toda la carretera. */
+async function csvAnchos(mat) {
+  await load('anchos_pnoa_det'); const det = DATA.anchos_pnoa_det, r = det.r[mat] || [], sec = await loadSecciones(mat);
+  const rows = [['PK inicio', 'PK fin', 'Calzada entre líneas (m)', 'Asfalto total (m)', 'Observación'].join(';')]
+    .concat(r.map(t => [fmtPK(t[0]), fmtPK(t[1]), t[2] == null ? '' : fmt2(t[2]), t[3] == null ? '' : fmt2(t[3]), t[6] ? 'dudoso: el asfalto supera a la calzada en más de 3 m' : (t[2] == null || t[3] == null) && t[4] ? det.obs[t[4]] : ''].join(';')));
+  if (sec) rows.push('', ['PK sección', 'Tipo', 'Calzada (m)', 'Asfalto (m)', 'Pte. izq. (%)', 'Pte. dcha. (%)', 'Berma izq. (m)', 'Berma dcha. (m)', 'Talud izq.', 'Talud dcha.'].join(';'),
+    ...sec.s.map(x => [fmtPK(x.pk), x.tipo || '', x.cal == null ? '' : fmt2(x.cal), x.asf == null ? '' : fmt2(x.asf), x.pi == null ? '' : fmtN(x.pi, 1), x.pd == null ? '' : fmtN(x.pd, 1), x.bi == null ? '' : fmt2(x.bi), x.bd == null ? '' : fmt2(x.bd),
+      x.ti ? (x.ti[0] > 0 ? 'D ' : 'T ') + fmtT(x.ti[1]) : '', x.td ? (x.td[0] > 0 ? 'D ' : 'T ') + fmtT(x.td[1]) : ''].join(';')));
+  download(`anchos_${mat}.csv`, '\ufeff' + rows.join('\r\n'), 'text/csv;charset=utf-8');
 }
 
 /* ================================================================
    Menú de herramientas y enlaces desde la ficha
    ================================================================ */
+const PF = () => window.DPH_PERFILES;
+const openProfile = (mat, a, b, pk) => PF().open({ tab: 'long', mat, a, b, pk }), openAnchos = (mat, pk) => PF().open({ tab: 'trans', mat, pk });
 function menu() {
   clearTools();
   openPanel(`<div class="ph"><div><h3>Herramientas</h3><p>Trabajan sobre los ejes y el inventario de la red provincial.</p></div></div>
     <div class="tool-grid">
-      <button class="tool" data-tool="planos"><b>Serie de planos</b><span>Planta a escala de una carretera, hoja a hoja, con perfil opcional</span></button>
-      <button class="tool" data-tool="perfil"><b>Perfil longitudinal</b><span>Cotas y pendientes del terreno a lo largo del eje</span></button>
-      <button class="tool" data-tool="medicion"><b>Mediciones</b><span>Longitudes, superficies y presupuesto entre dos PK</span></button>
-      <button class="tool" data-tool="anchos"><b>Anchos y secciones</b><span>Calzada y asfalto medidos en la ortofoto PNOA y secciones transversales del LiDAR</span></button>
-      <button class="tool" data-tool="perfil-libre"><b>Perfil libre (nube de puntos)</b><span>Cualquier alineación, con tu LAS/LAZ o XYZ, el LiDAR incluido o los MDT del IGN. Exporta CSV y DXF</span></button>
+      <button class="tool" data-tool="perfil"><b>Perfiles</b><span>Longitudinal, transversal con sus anchos, o por cualquier línea que dibujes. También con tu nube de puntos</span></button>
+      <button class="tool" data-tool="medicion"><b>Presupuesto</b><span>Medición y coste de un refuerzo de firme entre dos PK, con precios de la ${OCREF.n}</span></button>
+      <button class="tool" data-tool="planos"><b>Planos</b><span>Planta a escala de una carretera, hoja a hoja, con perfil opcional</span></button>
     </div>`);
 }
 $('#b-tools').onclick = menu;
@@ -1255,13 +1077,13 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-tool]'); if (!b) return;
   const t = b.dataset.tool, mat = b.dataset.mat, pk = b.dataset.pk ? +b.dataset.pk : NaN;
   if (t === 'planos') openPlanos(mat);
-  else if (t === 'perfil') openProfile(mat);
-  else if (t === 'perfil-libre') window.DPH_PERFILES && window.DPH_PERFILES.open(mat, isNaN(pk) ? null : pk);
-  else if (t === 'anchos') openAnchos(mat, isNaN(pk) ? 0 : pk);
+  else if (t === 'perfil') openProfile(mat, null, null, isNaN(pk) ? null : pk);
+  else if (t === 'perfil-libre') PF().open({ tab: 'libre', mat });
+  else if (t === 'anchos') openAnchos(mat, isNaN(pk) ? null : pk);
   else if (t === 'medicion') openMedicion(mat, isNaN(pk) ? undefined : Math.max(0, pk - 500), isNaN(pk) ? undefined : pk + 500);
 });
 // limpiar capas de herramientas al cerrar el panel
 $('#panel-close').addEventListener('click', () => { frameLayer.clearLayers(); medLayer.clearLayers(); if (pickCb) pickEnd(); });
 
-window.DPH_TOOLS = { pick, pickEnd, matOptions, download, niceStep, elevationsIGN, mdt02Z, medLayer, clearTools, isPicking: () => !!pickCb, openPlanos, openProfile, openMedicion, openAnchos, loadSecciones, pnoaSurface, computeSheets, profileData, profileStats, axisParts, axisPoint, nearest, breakdown, segAt, mats, roadEnd, roadInfo, segs, parsePK };
+window.DPH_TOOLS = { anSummary, anChart, secInfo, mdtSide, estTxt, csvAnchos, medSecSvg, openMenu: menu, frameLayer, pick, pickEnd, matOptions, download, niceStep, elevationsIGN, mdt02Z, medLayer, clearTools, isPicking: () => !!pickCb, openPlanos, openProfile, openMedicion, openAnchos, loadSecciones, pnoaSurface, computeSheets, profileData, profileStats, axisParts, axisPoint, nearest, breakdown, segAt, mats, roadEnd, roadInfo, segs, parsePK };
 })();
