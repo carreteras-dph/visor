@@ -11,7 +11,7 @@ const num = v => { const n = parseFloat(String(v).replace(',', '.')); return isN
 const WHY = { 2: 'Se midió la mitad de lo normal (de la línea de borde a la central) y se descartó.' };
 /* las líneas de carretera taparían justo lo que hay que medir */
 const HIDE = ['p-dph', 'p-theme', 'p-hi', 'p-lim', 'p-otras', 'p-cam', 'p-inter', 'p-pk', 'p-labels', 'p-poly'];
-const hide = on => { document.body.classList.toggle('reviewing', on); HIDE.forEach(n => { const p = map.getPane(n); if (p) p.style.display = on ? 'none' : ''; }); };
+const hide = on => { document.body.classList.toggle('reviewing', on); HIDE.forEach(n => { const p = map.getPane(n); if (p) p.style.display = on ? 'none' : ''; }); if (D.RC._container) D.RC._container.style.display = on ? 'none' : ''; }; // RC: el lienzo donde se dibujan todas las carreteras
 /** Tramos consecutivos con el mismo aviso, de 200 m como mucho. Se parte de los datos originales para que la lista no cambie al revisar. */
 function build() {
   const out = []; for (const mat of Object.keys(DATA.anchos_pnoa_det.r).sort()) { let c = null;
