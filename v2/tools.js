@@ -742,10 +742,10 @@ async function printPages(pages, paper, title, portrait) {
    3. Mediciones
    ================================================================ */
 const WIDTHS = Object.assign({ '<5': 4.5, '5-7': 6.0, '>7': 7.5, 'sin dato': 6.0 }, LS.get('dph-widths', {}));
-/* Catálogo de partidas: Base de precios de apoyo de la DGC, Orden Circular 4/2023 (Anexo 5), extraída del PDF oficial
- * a data/oc4_2023.json (1.760 precios, julio de 2023, con un 6 % de costes indirectos incluido).
+/* Catálogo de partidas: Base de precios ordinarios de la DGC, Orden Circular 4/2026 (Anexo 5), extraída del PDF oficial
+ * a data/oc4_2026.json (1.867 precios, diciembre de 2026, con un 6 % de costes indirectos incluido).
  * Fórmulas de medición con: L (m de tramo), S (m² de calzada), MBC (t de mezcla bituminosa de las partidas marcadas) y PEM. */
-const OCREF = { f: 'data/oc4_2023.json', n: 'OC 4/2023', full: 'Orden Circular 4/2023', fecha: 'julio de 2023', aviso: 'La OC 4/2023 está derogada por la OC 4/2026, de 10 de diciembre. Estos precios todavía son los de 2023: revísalos antes de usarlos en un documento oficial.' };
+const OCREF = { f: 'data/oc4_2026.json', n: 'OC 4/2026', full: 'Orden Circular 4/2026', fecha: 'diciembre de 2026', aviso: '' };
 let OC = null, OCMAP = null;
 async function loadOC() {
   if (OC) return OC;
@@ -764,14 +764,14 @@ const BASE_CAT = [
   { c: 'SYS', own: true, u: 'ud', d: 'SEGURIDAD Y SALUD (ESTIMACIÓN, % DEL PEM)', q: 'PEM*pct/100', pct: 1, pars: [['pct', '% del PEM']], pctPem: true, on: true }
 ];
 const QMODES = { L: ['L', 'L (longitud)'], L2: ['L*2', '2·L (ambos márgenes)'], S: ['S', 'S (superficie)'], Scm: ['S*esp', 'S × espesor (cm)'], man: ['man', 'Manual'] };
-let CAT = LS.get('dph-cat-oc', null) || BASE_CAT.map(x => ({ ...x }));
-let COEF = LS.get('dph-coef', 1);
+let CAT = LS.get('dph-cat-oc26', null) || BASE_CAT.map(x => ({ ...x }));
+let COEF = LS.get('dph-coef-oc26', 1);
 const GG = 13, BI = 6, IVA = 21;
 let medState = null;
 const info = x => x.own ? { u: x.u, d: x.d, l: x.d, p: x.p || 0 } : (OCMAP && OCMAP.get(x.c)) || { u: '?', d: 'Partida no encontrada en la ' + OCREF.n, l: '', p: 0 };
 /* descripción de la OC en minúsculas, respetando designaciones (AC16, C60B3, MBC, N2…) */
 const ACR = /^(MBC|ADH|CUR|IMP|TER|MIC|PMB|NFS|SPM|BBTM|PA|AC|RW|PVC|PCI|PMV|LED|TRG|SURF|BIN|MAM|UNE|RA[123]|H|S|D|G|I|II|III|IV|PK|PEM)$/;
-const niceD = t => String(t).split(/(\s+)/).map((w, i) => /\d/.test(w) || ACR.test(w.replace(/[,.;:()]/g, '')) ? w : i === 0 ? w.charAt(0) + w.slice(1).toLowerCase() : w.toLowerCase()).join('');
+const niceD = t => String(t).split(/(\s+)/).map((w, i) => /\d/.test(w) || ACR.test(w.replace(/[,.;:()]/g, '')) ? w : i === 0 ? w.charAt(0) + w.slice(1).toLowerCase() : w.toLowerCase()).join('').replace(/\bkn\b/g, 'kN').replace(/\bkw\b/g, 'kW').replace(/\bkva\b/g, 'kVA');
 const priceOf = x => x.pctPem ? null : x.pOver != null ? x.pOver : Math.round(info(x).p * COEF * 100) / 100;
 
 async function openMedicion(mat, a, b) {
@@ -957,11 +957,11 @@ function renderMedicion(zoom) {
       </tfoot></table></div>
       ${r.mbc ? `<p class="lg-note">Mezcla bituminosa total: ${fmtN(r.mbc, 2)} t (base para betún y polvo mineral).</p>` : ''}
       <div class="md-add"><input id="md-q" placeholder="Añadir partida de la ${OCREF.n}: busca por código o texto (p. ej. «barrera», «542.0020», «cuneta»)" autocomplete="off"><div id="md-res"></div></div>
-      <p class="lg-note">${OCREF.aviso ? `<span class="md-warn">${esc(OCREF.aviso)}</span><br>` : ''}Precios de la <b>${OCREF.full}</b> (Base de precios de la DGC, ${OCREF.fecha}; incluyen el 6 % de costes indirectos).
+      <p class="lg-note">${OCREF.aviso ? `<span class="md-warn">${esc(OCREF.aviso)}</span><br>` : ''}Precios de la <b>${OCREF.full}</b> (Base de precios ordinarios de la DGC, ${OCREF.fecha}; incluyen el 6 % de costes indirectos).
         Coeficiente de actualización: <input class="mini" id="md-coef" value="${String(COEF).replace('.', ',')}">.
         Los precios y parámetros se pueden editar y se recuerdan en este navegador. <a href="#" id="md-reset">Restaurar catálogo</a></p></div>
     <div class="actions"><button class="btn primary" id="md-bc3">Exportar BC3 (Presto)</button><button class="btn" id="md-csv">Excel (CSV)</button><button class="btn" id="md-print">Imprimir</button></div>`, true);
-  const re = () => { LS.set('dph-cat-oc', CAT); renderMedicion(); };
+  const re = () => { LS.set('dph-cat-oc26', CAT); renderMedicion(); };
   $('#md-mat').onchange = e => { medState.mat = e.target.value; medState.a = 0; medState.b = roadEnd(e.target.value); medState.spk = null; renderMedicion(true); };
   ['md-a', 'md-b'].forEach(id => $('#' + id).onchange = () => {
     const a = parsePK($('#md-a').value), b = parsePK($('#md-b').value), e = roadEnd(medState.mat);
@@ -996,8 +996,8 @@ function renderMedicion(zoom) {
   document.querySelectorAll('[data-man]').forEach(c => (c.onchange = e => { CAT[+e.target.dataset.man].man = numv(e.target.value); re(); }));
   document.querySelectorAll('[data-mode]').forEach(c => (c.onchange = e => { const x = CAT[+e.target.dataset.mode]; x.q = QMODES[e.target.value][0]; if (x.q === 'S*esp' && x.esp == null) x.esp = 4; re(); }));
   document.querySelectorAll('[data-del]').forEach(c => (c.onclick = e => { e.preventDefault(); CAT.splice(+e.target.dataset.del, 1); re(); }));
-  $('#md-coef').onchange = e => { COEF = numv(e.target.value) || 1; LS.set('dph-coef', COEF); renderMedicion(); };
-  $('#md-reset').onclick = e => { e.preventDefault(); CAT = BASE_CAT.map(x => ({ ...x })); COEF = 1; LS.set('dph-coef', 1); re(); };
+  $('#md-coef').onchange = e => { COEF = numv(e.target.value) || 1; LS.set('dph-coef-oc26', COEF); renderMedicion(); };
+  $('#md-reset').onclick = e => { e.preventDefault(); CAT = BASE_CAT.map(x => ({ ...x })); COEF = 1; LS.set('dph-coef-oc26', 1); re(); };
   // buscador de la base de precios
   const nrm = t => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   $('#md-q').oninput = e => {
@@ -1008,7 +1008,7 @@ function renderMedicion(zoom) {
     box.innerHTML = hits.length ? hits.map(x => `<button type="button" data-add="${esc(x.c)}"><b>${esc(x.c)}</b> <span>${esc(niceD(x.d))}</span><em>${fmtN(x.p, 2)} €/${esc(x.u)}</em></button>`).join('') : `<p class="muted">Sin resultados en la ${OCREF.n}</p>`;
     box.querySelectorAll('[data-add]').forEach(bt => (bt.onclick = () => {
       const it = OCMAP.get(bt.dataset.add), u = it.u;
-      const q0 = u === 'm²cm' ? 'S*esp' : u === 'm²' ? 'S' : u === 'm' ? 'L' : 'man';
+      const q0 = /^m²cm?$/.test(u) ? 'S*esp' : /^m[²2]$/.test(u) ? 'S' : u === 'm' ? 'L' : 'man';
       CAT.push({ c: it.c, q: q0, esp: 4, man: 0, on: true, added: true }); re();
       setTimeout(() => { const t = document.querySelector('.md-t tbody tr:last-child'); t && t.scrollIntoView({ block: 'center' }); }, 50);
     }));
@@ -1028,7 +1028,7 @@ function exportCSV(r) {
 /** FIEBDC-3 (BC3) básico: un capítulo con sus partidas, precios y líneas de medición. */
 function exportBC3(r) {
   const st = medState, d = new Date(), date = String(d.getDate()).padStart(2, '0') + String(d.getMonth() + 1).padStart(2, '0') + d.getFullYear();
-  const clean = s => String(s).replace(/[|\\~]/g, ' ');
+  const clean = s => String(s).replace(/[|\\~]/g, ' ').replace(/≤/g, '<=').replace(/≥/g, '>=').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/…/g, '...');
   const root = 'MED' + st.mat.replace(/\W/g, '') + '##', cap = '01#';
   const L1 = [`~V|DIPUTACION DE HUELVA|FIEBDC-3/2020|Visor Carreteras DPH||ANSI||2||||`, `~K|\\2\\2\\3\\2\\2\\2\\2\\EUR\\|`,
     `~C|${root}||${clean(`Medición ${st.mat} PK ${fmtPK(st.a)} a ${fmtPK(st.b)}`)}|${r.pem.toFixed(2)}|${date}|0|`,

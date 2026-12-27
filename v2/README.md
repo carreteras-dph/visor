@@ -88,11 +88,10 @@ Si la fuente está instalada en el equipo, se usa sin el archivo. Si no, se ve A
 - **Mediciones**:
   - **Superficie a la que se aplica**: planta del tramo con el ancho usado en cada punto, secciones a escala (más estrecha, típica, más ancha y la que se elija en la planta) y la superficie dibujada en el mapa con su ancho real. Se puede aplicar el asfalto o la calzada tramo a tramo, el inventario, o fijar el ancho de una sección. Las figuras salen también al imprimir.
   - Entre dos PK (escritos o elegidos en el mapa), calcula la longitud, la superficie y la anchura media a partir del inventario de anchura. También se puede usar una anchura fija.
-  - **Pendiente:** la OC 4/2023 está derogada por la **OC 4/2026, de 10 de diciembre**. Los precios siguen siendo los de 2023 y el visor lo avisa. Para cambiarlos: generar `data/oc4_2026.json` y actualizar `OCREF` en `tools.js`.
-  - Precios de la **Orden Circular 4/2023** (Base de precios de apoyo de la DGC, Anexo 5): los 1.760 precios están en `data/oc4_2023.json`, extraídos del PDF oficial y comprobados uno a uno (en todos cuadra la suma de la partida más el 6 % de costes indirectos con el total).
+  - Precios de la **Orden Circular 4/2026, de 10 de diciembre** (Base de precios ordinarios de la DGC, Anexo 5), que deroga la OC 4/2023. Los 1.867 precios están en `data/oc4_2026.json`, extraídos del PDF oficial con `tools/extraer_oc4_2026.py` y comprobados uno a uno (en todos cuadra la suma de la partida más el 6 % de costes indirectos con el total). Son precios ordinarios: la orden no exime de justificar las unidades determinantes o complejas. La base anterior sigue en `data/oc4_2023.json`, sin uso.
   - Partidas tipo de refuerzo de firme: fresado (m²·cm), riego de adherencia (t de emulsión), MBC AC16 SURF S y AC22 BIN S (t, sin betún ni polvo mineral), betún 50/70 y polvo mineral (% sobre la mezcla), doble tratamiento superficial y marca vial acrílica de 10 cm. Espesores, densidades, dotaciones y porcentajes se editan en la propia tabla.
   - Buscador para añadir cualquier otra partida de la OC por código o texto, con medición por L, 2·L, S, S × espesor o manual.
-  - Coeficiente de actualización de precios (son de julio de 2023) y precios editables; los cambios se recuerdan en ese navegador.
+  - Coeficiente de actualización de precios (son de diciembre de 2026) y precios editables; los cambios se recuerdan en ese navegador.
   - Calcula PEM, GG 13 % + BI 6 % e IVA. Exporta a **BC3** (Presto/Arquímedes, con la descripción larga de cada partida) y a CSV, o se imprime.
 
 ## Asistente (botón «Asistente» junto al buscador)
