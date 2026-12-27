@@ -38,12 +38,73 @@ function load(name) {
     busy(1);
     pending[name] = fetch('data/' + name + '.json')
       .then(r => { if (!r.ok) throw new Error(name + ': HTTP ' + r.status); return r.json(); })
+      .then(j => (name === 'anchos_pnoa_det' || name === 'anchos_pnoa' ? CORR.patch(name, j) : j))
       .then(j => (DATA[name] = j))
       .catch(e => { delete pending[name]; toast('No se pudo cargar ' + name); throw e; })
       .finally(() => busy(-1));
   }
   return pending[name];
 }
+
+/* ---------- anchos revisados a mano ----------
+ * data/correcciones.json guarda las revisiones publicadas: { "HU-3110|1700|1800": { s: 'fix' | 'ok', cal, asf, f: fecha } }.
+ * Encima se aplican las de este navegador (aún sin publicar). Se corrigen el detalle, las secciones y los tramos del mapa. */
+const CORR = (() => {
+  let pub = null, loc = {}, ready;
+  const LK = 'dph-correcciones', same = (a, b) => a && b && a.s === b.s && a.cal === b.cal && a.asf === b.asf;
+  const init = () => ready || (ready = (async () => {
+    try { loc = JSON.parse(localStorage.getItem(LK)) || {}; } catch { loc = {}; }
+    try { const r = await fetch('data/correcciones.json', { cache: 'no-cache' }); pub = r.ok ? (await r.json()).r || {} : {}; } catch { pub = {}; }
+    for (const k in loc) if (same(loc[k], pub[k])) delete loc[k]; // ya publicadas
+    if (document.readyState === 'loading') await new Promise(r => addEventListener('DOMContentLoaded', r, { once: true }));
+  })());
+  const all = () => ({ ...pub, ...loc }), of = mat => Object.entries(all()).filter(([k]) => k.split('|')[0] === mat).map(([k, c]) => { const [, a, b] = k.split('|'); return { a: +a, b: +b, ...c }; });
+  /** Revisión que cubre un PK (o el centro de un tramo). */
+  const at = (list, pk) => list.find(c => pk >= c.a && pk < c.b) || list.find(c => pk === c.b);
+  function rows(rs, list) {
+    for (const r of rs) {
+      if (r.o) { const o = r.o; r.length = 0; r.push(...o); delete r.o; }
+      const c = list.length && at(list, (r[0] + r[1]) / 2); if (!c) continue;
+      const o = r.slice(); if (c.s === 'fix') { r[2] = c.cal; r[3] = c.asf; r[4] = 'z'; r[5] = '--'; }
+      r[6] = 0; r[7] = r[7] || null; r[8] = 1; r.o = o;
+    }
+  }
+  const cls = v => (v == null ? 'sd' : v < 4.5 ? '<4.5' : v < 5.5 ? '4.5-5.5' : v < 6.5 ? '5.5-6.5' : v < 7.5 ? '6.5-7.5' : '>7.5');
+  /** Tramos del mapa de una carretera, a partir de su detalle ya corregido. */
+  function feats(mat, rs) {
+    const out = []; let cur = null;
+    for (const r of rs) { const cc = cls(r[2]), cp = cls(r[3]); if (cur && cur.cc === cc && cur.cp === cp && Math.abs(cur.fin - r[0]) < 1) cur.fin = r[1]; else out.push(cur = { mat, ini: r[0], fin: r[1], cc, cp, cal: r[2], pav: r[3] }); }
+    return out.flatMap(p => window.DPH_TOOLS.axisParts(mat, p.ini, p.fin).map(q => ({ type: 'Feature', properties: p, geometry: { type: 'LineString', coordinates: q.coords } })));
+  }
+  async function patch(name, j) {
+    await init();
+    const mats = [...new Set(Object.keys(all()).map(k => k.split('|')[0]))];
+    if (name === 'anchos_pnoa_det') { j.obs.z = 'no se puede medir en la ortofoto (revisado a mano)'; mats.forEach(m => j.r[m] && rows(j.r[m], of(m))); }
+    else if (mats.length) { await Promise.all([load('carreteras'), load('anchos_pnoa_det')]); remap(j, mats); }
+    return j;
+  }
+  const remap = (g, mats) => { g.features = g.features.filter(f => !mats.includes(f.properties.mat)).concat(mats.flatMap(m => feats(m, (DATA.anchos_pnoa_det.r[m]) || []))); };
+  /** Aplica las revisiones a las secciones de una carretera. */
+  async function sec(s) {
+    if (!s) return s; await init(); const list = of(s.mat);
+    for (const q of s.s) {
+      if (q.o) { const o = q.o; Object.keys(q).forEach(k => delete q[k]); Object.assign(q, o); }
+      const c = list.length && at(list, q.pk); if (!c) continue;
+      const o = { ...q }; delete q.du; if (c.s === 'fix') { if (q.cal !== c.cal) { delete q.c1; delete q.c2; } if (q.asf !== c.asf) { delete q.a1; delete q.a2; } q.cal = c.cal; q.asf = c.asf; } q.o = o;
+    }
+    return s;
+  }
+  /** Guarda (o quita, con null) una revisión y refresca lo que ya está cargado. */
+  async function set(key, c) {
+    await init(); if (c) loc[key] = c; else delete loc[key];
+    try { localStorage.setItem(LK, JSON.stringify(loc)); } catch { toast('Este navegador no deja guardar: descarga las correcciones antes de cerrar'); }
+    const mat = key.split('|')[0];
+    if (DATA.anchos_pnoa_det && DATA.anchos_pnoa_det.r[mat]) rows(DATA.anchos_pnoa_det.r[mat], of(mat));
+    if (DATA.anchos_pnoa) { remap(DATA.anchos_pnoa, [mat]); if (STYLE[S.style].data === 'anchos_pnoa') { buildTheme(); renderLegend(); } }
+    const sc = window.DPH_TOOLS.secCache[mat]; if (sc) await sec(sc);
+  }
+  return { init, patch, sec, set, all, get pub() { return pub || {}; }, get loc() { return loc; } };
+})();
 
 /* ---------- geometría ---------- */
 const DEG = Math.PI / 180, MDEG = 111320;
@@ -789,6 +850,7 @@ function renderLegend() {
   if (S.ov.aforos) h += `<div class="lg"><span class="sw pt" style="background:#f46d43;box-shadow:0 0 0 2px #fff,0 0 0 3px #999"></span>Estación de aforo (color = IMD)</div>`;
   if (S.ov.pk && Z() < 13) h += `<div class="lg-note">Acerca el mapa para ver los puntos kilométricos.</div>`;
   if (st.note) h += `<div class="lg-note">${esc(st.note)}</div>`;
+  if (st.data === 'anchos_pnoa') h += '<div class="lg-note"><a href="#" data-review>Revisar los anchos dudosos</a></div>';
   $('#legend-body').innerHTML = h;
 }
 map.on('zoomend', () => S.ov.pk && renderLegend());
@@ -941,6 +1003,8 @@ function anchoAt(amd, mat, pk) {
   const r = amd.r[mat]; if (!r) return null;
   return r.find(t => pk >= t[0] - 0.5 && pk <= t[1] + 0.5) || null;
 }
+/** Tramo con un ancho que hay que revisar (los medios anchos ya descartados, código 2, no cuentan). */
+const isDud = t => t[6] === 1 || t[6] === 3;
 function anchoHere(amd, mat, pk) {
   const t = anchoAt(amd, mat, pk);
   if (!amd) return '';
@@ -950,7 +1014,7 @@ function anchoHere(amd, mat, pk) {
   const why = t[4] && (t[2] == null || t[3] == null) ? amd.obs[t[4]] : '';
   return `<dt>Ancho medido</dt><dd>${mk('Calzada', t[2], e[0])} · ${mk('Asfalto', t[3], e[1])} <button type="button" class="i-btn" data-info aria-label="Qué es cada ancho">i</button>
       <span class="wnote" hidden><b>Calzada</b>: entre las líneas blancas de borde. <b>Asfalto</b>: todo el pavimento, incluido lo que queda por fuera de las líneas. Medido en la ortofoto PNOA, tramo ${fmtPK(t[0])} – ${fmtPK(t[1])}; «est.» es un valor estimado.${why ? ' Sin medida: ' + esc(why) + '.' : ''}</span>
-      ${t[6] ? '<br><span class="warn-t">Dudoso, revisar: el asfalto supera a la calzada en más de 3 m</span>' : ''}</dd>`;
+      ${t[8] ? '<span class="muted">Revisado a mano</span>' : isDud(t) ? `<br><span class="warn-t">Dudoso: ${esc(amd.dud[t[6]])}.</span> <a href="#" data-review="${esc(mat)}" data-pk="${Math.round(pk)}">Revisar</a>` : ''}</dd>`;
 }
 function nearestPK(mat, ll) {
   if (!DATA.ppkk) return null;
@@ -1430,7 +1494,7 @@ addEventListener('hashchange', () => { const h = readHash(); if (h) { map.setVie
 
 /* ---------- API para el editor ---------- */
 document.addEventListener('click', e => { const b = e.target.closest('[data-info]'); if (b) { const n = b.parentNode.querySelector('.wnote'); if (n) n.hidden = !n.hidden; } });
-window.DPH = { $, esc, fmtPK, fmtN, fmtLen, toast, busy, DATA, load, map, S, CLS, STYLE, EDIT, L_, RC, UTM, NET, fitFeatures, closeLayers,
+window.DPH = { CORR, isDud, setBase, $, esc, fmtPK, fmtN, fmtLen, toast, busy, DATA, load, map, S, CLS, STYLE, EDIT, L_, RC, UTM, NET, fitFeatures, closeLayers,
   openPanel, closePanel, highlight, pin, refreshData, applyStyle, setOverlay, geomLength, projectOn, pointAt, pkOnSegment,
   partsOf, haversine, isMobile, reorder, gotoPK, showRoad, setWms, WMS_ALL, ready: () => buildPromise };
 

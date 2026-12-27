@@ -419,6 +419,12 @@ details.sec summary { cursor: pointer; font-size: 13px; }
 .pl-file input { display: none; } .pl-bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 8px; } .pl-bar i { display: block; height: 100%; background: #1f6feb; width: 0; }
 .ed-form textarea { width: 100%; min-height: 64px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: 12.5px ui-monospace, monospace; box-sizing: border-box; }
 
+/* ---------- revisión de anchos ---------- */
+body.reviewing #legend { display: none; }
+.rv-w { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; } .rv-w > div { border: 1px solid var(--line); border-top: 3px solid var(--c); border-radius: 10px; padding: 10px; }
+.rv-w small { display: block; color: var(--muted); font-size: 12px; min-height: 2.6em; } .rv-w input { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; height: 40px; border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; margin: 6px 0; } .rv-w .btn { width: 100%; justify-content: center; }
+.rv-nav { display: flex; align-items: center; gap: 8px; margin-top: 12px; } .rv-nav span { flex: 1; text-align: center; font-size: 13px; color: var(--muted); }
+
 /* ---------- asistente de IA ---------- */
 .ai-top { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 14px 0 11px; border-radius: 20px;
   border: 1px solid #c5dbfb; background: #eef5ff; color: #1864ab; font: 600 14px/1 inherit; font-family: inherit; cursor: pointer; }

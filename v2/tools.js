@@ -733,7 +733,7 @@ function pnoaSurface(mat, a, b, k = 3) {
   const invW = pk => { const f = segAt('anchura', mat, pk); return WIDTHS[f ? f.properties.v : 'sin dato'] ?? 6; };
   for (const t of r || []) {
     const lo = Math.max(a, t[0]), hi = Math.min(b, t[1]); if (hi <= lo) continue;
-    if (t[6]) dud += hi - lo;
+    if (D.isDud(t)) dud += hi - lo;
     if (t[k] != null) { S += (hi - lo) * t[k]; if (!t[5] || t[5][k - 2] === '-') meas += hi - lo; else est += hi - lo; } else S += (hi - lo) * invW((lo + hi) / 2);
     done += hi - lo;
   }
@@ -773,7 +773,7 @@ function plantaSvg(st, runs, marks) {
   const wmax = Math.max(8, ...runs.map(r => Math.max(r.w, r.t && r.t[3] || 0))) + 0.5, X = pk => ml + (pk - st.a) / ((st.b - st.a) || 1) * iw, c = mt + ih / 2, k = ih / 2 / (wmax / 2);
   const rect = r => `<rect x="${X(r.a).toFixed(1)}" width="${Math.max(0.4, X(r.b) - X(r.a) + 0.25).toFixed(1)}" y="${(c - r.w / 2 * k).toFixed(1)}" height="${(r.w * k).toFixed(1)}" fill="${RUN_COL[r.src]}" fill-opacity=".45" stroke="none"/>`;
   const edge = (i, col) => [-1, 1].map(s => { let d = '', pen = null; for (const r of runs) { const v = r.t && r.t[i]; if (v == null) { pen = null; continue; } const y = (c + s * v / 2 * k).toFixed(1); d += (pen === r.a ? 'L' : 'M') + X(r.a).toFixed(1) + ',' + y + 'L' + X(r.b).toFixed(1) + ',' + y; pen = r.b; } return `<path d="${d}" fill="none" stroke="${col}" stroke-width="1.3"/>`; }).join('');
-  const dud = runs.filter(r => r.t && r.t[6]).map(r => `<rect x="${X(r.a).toFixed(1)}" width="${Math.max(1.5, X(r.b) - X(r.a)).toFixed(1)}" y="${mt}" height="${ih}" fill="none" stroke="#e03131" stroke-dasharray="3 2"/>`).join('');
+  const dud = runs.filter(r => r.t && D.isDud(r.t)).map(r => `<rect x="${X(r.a).toFixed(1)}" width="${Math.max(1.5, X(r.b) - X(r.a)).toFixed(1)}" y="${mt}" height="${ih}" fill="none" stroke="#e03131" stroke-dasharray="3 2"/>`).join('');
   const step = niceStep((st.b - st.a) / 4, st.b - st.a >= 400), xt = [];
   for (let p = Math.ceil(st.a / step) * step; p <= st.b; p += step) xt.push(`<text x="${X(p).toFixed(1)}" y="${H - 7}" text-anchor="${X(p) > W - 28 ? 'end' : 'middle'}">${fmtPK(p)}</text>`);
   const yt = []; for (let v = 0; v <= wmax / 2; v += 2) (v ? [-v, v] : [0]).forEach(q => yt.push(`<line x1="${ml}" x2="${W - mr}" y1="${c + q * k}" y2="${c + q * k}" stroke="${q ? '#eef0f2' : '#868e96'}" ${q ? '' : 'stroke-dasharray="6 3 1 3" stroke-width=".7"'}/><text x="${ml - 4}" y="${c + q * k + 3}" text-anchor="end">${Math.abs(q)}</text>`));
@@ -853,7 +853,7 @@ function renderMedicion(zoom) {
     <div class="sec" id="md-secs"><h4>Superficie a la que se aplica</h4>
       ${plantaSvg(st, runs, cards)}
       <div class="lg-inline">${[...new Set(runs.map(x => x.src))].map(k => `<span><i style="background:${RUN_COL[k]};height:9px;opacity:.6"></i>Se aplica (${RUN_TXT[k]})</span>`).join('')}<span><i style="background:#e67700"></i>Borde del asfalto</span><span><i style="background:#0b7285"></i>Línea de borde de calzada</span></div>
-      ${r.pn && r.pn.dud ? `<p class="md-warn">${fmtN(r.pn.dud)} m del tramo tienen un ancho dudoso (recuadros rojos): el asfalto supera a la calzada en más de 3 m. Compruébalos en la ortofoto o usa un ancho fijo.</p>` : ''}
+      ${r.pn && r.pn.dud ? `<p class="md-warn">${fmtN(r.pn.dud)} m del tramo tienen un ancho dudoso (recuadros rojos). <a href="#" data-review="${esc(st.mat)}" data-pk="${Math.round((runs.find(x => x.t && D.isDud(x.t)) || { a: st.a }).a)}">Revísalos en la ortofoto</a> o usa un ancho fijo.</p>` : ''}
       ${cards.length ? `<div class="md-cards">${cards.map(c => `<div class="md-card"><b>${c.n} · ${esc(c.l)}</b><small>PK ${fmtPK(c.q.pk)}${c.q.du ? ' · ancho dudoso' : ''}</small>${medSecSvg(c.q, c.w)}
           <div class="md-use">${c.q.asf != null ? `<button type="button" class="btn" data-usew="${c.q.asf}">Fijar asfalto ${fmtN(c.q.asf, 2)} m</button>` : ''}${c.q.cal != null ? `<button type="button" class="btn" data-usew="${c.q.cal}">Fijar calzada ${fmtN(c.q.cal, 2)} m</button>` : ''}</div></div>`).join('')}</div>
         <p class="muted" style="font-size:12px;margin:4px 0 0">Pulsa en la planta para ver la sección de ese PK. «Fijar» aplica ese ancho a todo el tramo; para volver al ancho tramo a tramo, elige otra opción en «Anchura de cálculo». En el mapa, la superficie está dibujada con su ancho real.</p>`
@@ -984,7 +984,7 @@ function printMedicion(r) {
 const secCache = {};
 async function loadSecciones(mat) {
   if (mat in secCache) return secCache[mat];
-  try { const r = await fetch('data/secciones/' + encodeURIComponent(mat) + '.json'); secCache[mat] = r.ok ? await r.json() : null; }
+  try { const r = await fetch('data/secciones/' + encodeURIComponent(mat) + '.json'); secCache[mat] = r.ok ? await D.CORR.sec(await r.json()) : null; }
   catch { secCache[mat] = null; }
   return secCache[mat];
 }
@@ -1051,7 +1051,7 @@ const estTxt = (t, i, det) => (t[5] && t[5][i] !== '-' ? ` <span class="muted">(
 async function csvAnchos(mat) {
   await load('anchos_pnoa_det'); const det = DATA.anchos_pnoa_det, r = det.r[mat] || [], sec = await loadSecciones(mat);
   const rows = [['PK inicio', 'PK fin', 'Calzada entre líneas (m)', 'Asfalto total (m)', 'Observación'].join(';')]
-    .concat(r.map(t => [fmtPK(t[0]), fmtPK(t[1]), t[2] == null ? '' : fmt2(t[2]), t[3] == null ? '' : fmt2(t[3]), t[6] ? 'dudoso: el asfalto supera a la calzada en más de 3 m' : (t[2] == null || t[3] == null) && t[4] ? det.obs[t[4]] : ''].join(';')));
+    .concat(r.map(t => [fmtPK(t[0]), fmtPK(t[1]), t[2] == null ? '' : fmt2(t[2]), t[3] == null ? '' : fmt2(t[3]), t[8] ? 'revisado a mano' : D.isDud(t) ? 'dudoso: ' + det.dud[t[6]] : (t[2] == null || t[3] == null) && t[4] ? det.obs[t[4]] : ''].join(';')));
   if (sec) rows.push('', ['PK sección', 'Tipo', 'Calzada (m)', 'Asfalto (m)', 'Pte. izq. (%)', 'Pte. dcha. (%)', 'Berma izq. (m)', 'Berma dcha. (m)', 'Talud izq.', 'Talud dcha.'].join(';'),
     ...sec.s.map(x => [fmtPK(x.pk), x.tipo || '', x.cal == null ? '' : fmt2(x.cal), x.asf == null ? '' : fmt2(x.asf), x.pi == null ? '' : fmtN(x.pi, 1), x.pd == null ? '' : fmtN(x.pd, 1), x.bi == null ? '' : fmt2(x.bi), x.bd == null ? '' : fmt2(x.bd),
       x.ti ? (x.ti[0] > 0 ? 'D ' : 'T ') + fmtT(x.ti[1]) : '', x.td ? (x.td[0] > 0 ? 'D ' : 'T ') + fmtT(x.td[1]) : ''].join(';')));
@@ -1070,7 +1070,8 @@ function menu() {
       <button class="tool" data-tool="perfil"><b>Perfiles</b><span>Longitudinal, transversal con sus anchos, o por cualquier línea que dibujes. También con tu nube de puntos</span></button>
       <button class="tool" data-tool="medicion"><b>Presupuesto</b><span>Medición y coste de un refuerzo de firme entre dos PK, con precios de la ${OCREF.n}</span></button>
       <button class="tool" data-tool="planos"><b>Planos</b><span>Planta a escala de una carretera, hoja a hoja, con perfil opcional</span></button>
-    </div>`);
+    </div>
+    <p class="lg-note" style="margin-top:12px"><a href="#" data-review>Revisión de anchos sobre la ortofoto</a></p>`);
 }
 $('#b-tools').onclick = menu;
 document.addEventListener('click', e => {
@@ -1085,5 +1086,5 @@ document.addEventListener('click', e => {
 // limpiar capas de herramientas al cerrar el panel
 $('#panel-close').addEventListener('click', () => { frameLayer.clearLayers(); medLayer.clearLayers(); if (pickCb) pickEnd(); });
 
-window.DPH_TOOLS = { anSummary, anChart, secInfo, mdtSide, estTxt, csvAnchos, medSecSvg, openMenu: menu, frameLayer, pick, pickEnd, matOptions, download, niceStep, elevationsIGN, mdt02Z, medLayer, clearTools, isPicking: () => !!pickCb, openPlanos, openProfile, openMedicion, openAnchos, loadSecciones, pnoaSurface, computeSheets, profileData, profileStats, axisParts, axisPoint, nearest, breakdown, segAt, mats, roadEnd, roadInfo, segs, parsePK };
+window.DPH_TOOLS = { secCache, anSummary, anChart, secInfo, mdtSide, estTxt, csvAnchos, medSecSvg, openMenu: menu, frameLayer, pick, pickEnd, matOptions, download, niceStep, elevationsIGN, mdt02Z, medLayer, clearTools, isPicking: () => !!pickCb, openPlanos, openProfile, openMedicion, openAnchos, loadSecciones, pnoaSurface, computeSheets, profileData, profileStats, axisParts, axisPoint, nearest, breakdown, segAt, mats, roadEnd, roadInfo, segs, parsePK };
 })();
