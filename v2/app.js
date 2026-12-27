@@ -130,6 +130,10 @@ const UTM = (() => {
 /* ================================================================
    Configuración: estilos, clasificaciones, fondos y capas
    ================================================================ */
+function ANCH_ITEMS() {
+  return [{ v: '<4.5', c: '#c92a2a', l: '< 4,5 m' }, { v: '4.5-5.5', c: '#f76707', l: '4,5 – 5,5 m' }, { v: '5.5-6.5', c: '#fcc419', l: '5,5 – 6,5 m' },
+    { v: '6.5-7.5', c: '#69db7c', l: '6,5 – 7,5 m' }, { v: '>7.5', c: '#1971c2', l: '≥ 7,5 m' }, { v: 'sd', c: '#adb5bd', l: 'Sin medida', d: 'arbolado, sombras, cruces o travesías' }];
+}
 const CLS = {
   zona: { key: 'zona', title: 'Zona de conservación', items: [
     { v: 'NORTE', c: '#2b8a3e', l: 'Zona Norte' }, { v: 'SUR', c: '#5f3dc4', l: 'Zona Sur' }] },
@@ -138,6 +142,8 @@ const CLS = {
     { v: 'R', c: '#f08c00', l: 'R', d: 'Riego (tratamiento superficial)' }] },
   anch: { key: 'v', title: 'Anchura de calzada', items: [
     { v: '<5', c: '#e8590c', l: '< 5 m' }, { v: '5-7', c: '#f2b705', l: '5 – 7 m' }, { v: '>7', c: '#2b8a3e', l: '> 7 m' }] },
+  calm: { key: 'cc', title: 'Calzada entre líneas de borde (medida)', items: ANCH_ITEMS() },
+  asfm: { key: 'cp', title: 'Ancho total de asfalto (medido)', items: ANCH_ITEMS() },
   imd: { key: 'int', title: 'IMD (veh/día)', items: [
     { v: '0-50', c: '#313695', l: '0 – 50' }, { v: '50-100', c: '#4575b4', l: '50 – 100' },
     { v: '100-250', c: '#74add1', l: '100 – 250' }, { v: '250-500', c: '#a6d96a', l: '250 – 500' },
@@ -157,6 +163,8 @@ const STYLES = [
   { id: 'conservacion', label: 'Conservación', cls: 'zona', data: 'carreteras', sw: '#2b8a3e', note: 'Zonas de conservación de carreteras y caminos.' },
   { id: 'pavimento', label: 'Pavimento', cls: 'pav', data: 'pavimento', sw: '#6741d9', note: 'Anuario 2024.' },
   { id: 'anchura', label: 'Anchura', cls: 'anch', data: 'anchura', sw: '#f2b705', note: 'Anuario 2024.' },
+  { id: 'calmed', label: 'Calzada medida', cls: 'calm', data: 'anchos_pnoa', sw: '#69db7c', note: 'Distancia entre las líneas blancas de borde, medida automáticamente sobre la ortofoto PNOA de máxima actualidad (IGN). Tramos de 25 m.' },
+  { id: 'asfmed', label: 'Asfalto medido', cls: 'asfm', data: 'anchos_pnoa', sw: '#1971c2', note: 'Ancho total pavimentado (calzada más sobreancho exterior a las líneas), medido automáticamente sobre la ortofoto PNOA de máxima actualidad (IGN). Tramos de 25 m.' },
   { id: 'imd', label: 'Tráfico (IMD)', cls: 'imd', data: 'trafico', sw: '#f46d43', widthByClass: true, aforos: true, note: 'IMD media del tramo. El grosor crece con la intensidad.' },
   { id: 'pesados', label: 'Tráfico pesado', cls: 'cat', data: 'trafico', sw: '#a50026', note: 'Categorías según la Norma 6.1-IC.' },
   { id: 'limitaciones', label: 'Limitaciones', data: 'limitaciones', sw: '#e03131', note: 'Limitaciones de masa, anchura, altura o longitud.' }
@@ -431,7 +439,7 @@ async function buildTheme() {
   const cls = CLS[st.cls];
   themeLayers.addLayer(lineGroup(geo, { pane: 'p-theme',
     w: (f, z) => baseW(z) * (st.widthByClass ? 0.65 + 0.13 * Math.max(0, clsIndex(st.cls, f.properties[cls.key])) : 1.05),
-    color: f => clsColor(st.cls, f.properties[cls.key]), casing: () => 'rgba(20,24,28,.75)',
+    color: f => clsColor(st.cls, f.properties[cls.key]), casing: f => (f.properties[cls.key] === 'sd' ? 'rgba(80,86,92,.45)' : 'rgba(20,24,28,.75)'),
     click: (f, ll) => roadClick(f, ll) }));
 }
 /** Clic en una carretera provincial: ficha y, si Street View está abierto, lo lleva a ese punto. */
@@ -892,15 +900,17 @@ async function showRoad(mat, ll, feat, limFeat, pkFix) {
     <div class="sec"><h4>Herramientas</h4><div class="actions" style="margin-top:4px">
       <button class="btn" data-tool="planos" data-mat="${esc(mat)}">Serie de planos</button>
       <button class="btn" data-tool="perfil" data-mat="${esc(mat)}">Perfil longitudinal</button>
-      <button class="btn" data-tool="medicion" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Medición</button></div></div>`);
-  const [pav, anc, tra, lim, afo] = await Promise.all(['pavimento', 'anchura', 'trafico', 'limitaciones', 'aforos'].map(n => load(n).catch(() => null)));
+      <button class="btn" data-tool="medicion" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Medición</button>
+      <button class="btn" data-tool="anchos" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Anchos y secciones</button></div></div>`);
+  const [pav, anc, tra, lim, afo, amd] = await Promise.all(['pavimento', 'anchura', 'trafico', 'limitaciones', 'aforos', 'anchos_pnoa_det'].map(n => load(n).catch(() => null)));
   if (!document.getElementById('here')) return;
   const sp = segAt(pav, mat, pk), sa = segAt(anc, mat, pk), stf = segAt(tra, mat, pk);
   const tagC = (cls, v) => v ? `<span class="tag"><i style="background:${clsColor(cls, v)}"></i>${esc((clsItem(cls, v) || { l: v }).l)}${clsItem(cls, v)?.d ? ' · ' + esc(clsItem(cls, v).d) : ''}</span>` : '—';
   const t = stf ? stf.properties : {};
   $('#here').innerHTML = `<dl class="kv">
     <dt>Pavimento</dt><dd>${tagC('pav', sp?.properties.v)}</dd>
-    <dt>Anchura</dt><dd>${tagC('anch', sa?.properties.v)}</dd>
+    <dt>Anchura (inventario)</dt><dd>${tagC('anch', sa?.properties.v)}</dd>
+    ${anchoHere(amd, mat, pk)}
     <dt>IMD</dt><dd>${t.imd != null ? fmtN(t.imd) + ' veh/día' : '—'}${t.int ? ` <span class="muted">(${esc(t.int)})</span>` : ''}</dd>
     <dt>IMD pesados</dt><dd>${t.imdp != null ? fmtN(t.imdp) + ' veh/día' : '—'}</dd>
     <dt>Categoría pesados</dt><dd>${tagC('cat', t.cat)}</dd>
@@ -918,6 +928,21 @@ async function showRoad(mat, ll, feat, limFeat, pkFix) {
     : '<span class="muted">Sin estaciones en esta carretera.</span>';
 }
 
+/** Ancho medido sobre el PNOA en un PK (tramos de 25 m). */
+function anchoAt(amd, mat, pk) {
+  if (!amd || pk == null) return null;
+  const r = amd.r[mat]; if (!r) return null;
+  return r.find(t => pk >= t[0] - 0.5 && pk <= t[1] + 0.5) || null;
+}
+function anchoHere(amd, mat, pk) {
+  const t = anchoAt(amd, mat, pk);
+  if (!amd) return '';
+  const e = t && t[5] ? t[5] : '--';
+  const mk = (v, f) => (v == null ? '<span class="muted">sin medida</span>' : fmtN(v, 2) + ' m' + (f && f !== '-' ? ` <span class="muted">(estimado${f === 'i' ? ' entre tramos medidos' : ', valor típico de la carretera'})</span>` : ''));
+  const obs = t && t[4] && (t[2] == null || t[3] == null) ? `<br><span class="muted">${esc(amd.obs[t[4]] || '')}</span>` : '';
+  return `<dt>Calzada medida</dt><dd>${t ? mk(t[2], e[0]) : '<span class="muted">sin dato</span>'} <span class="muted">· entre líneas de borde</span></dd>
+    <dt>Asfalto medido</dt><dd>${t ? mk(t[3], e[1]) : '<span class="muted">sin dato</span>'}${t ? ` <span class="muted">· tramo ${fmtPK(t[0])} – ${fmtPK(t[1])} · PNOA</span>` : ''}${obs}</dd>`;
+}
 function nearestPK(mat, ll) {
   if (!DATA.ppkk) return null;
   const mi = DATA.ppkk.mats.indexOf(mat); if (mi < 0) return null;

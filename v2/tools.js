@@ -749,7 +749,7 @@ const niceD = t => String(t).split(/(\s+)/).map((w, i) => /\d/.test(w) || ACR.te
 const priceOf = x => x.pctPem ? null : x.pOver != null ? x.pOver : Math.round(info(x).p * COEF * 100) / 100;
 
 async function openMedicion(mat, a, b) {
-  await D.ready(); await Promise.all(['anchura', 'pavimento', 'trafico', 'limitaciones'].map(n => load(n).catch(() => null)));
+  await D.ready(); await Promise.all(['anchura', 'pavimento', 'trafico', 'limitaciones', 'anchos_pnoa_det'].map(n => load(n).catch(() => null)));
   try { await loadOC(); } catch { toast('No se pudo cargar la base de precios de la OC 4/2023'); }
   mat = mat || mats()[0];
   const end = roadEnd(mat);
@@ -757,7 +757,7 @@ async function openMedicion(mat, a, b) {
   if (b == null || isNaN(b)) b = Math.min(end, a + 1000);
   if (a > b) [a, b] = [b, a];
   clearTools('med');
-  medState = { mat, a, b, wmode: LS.get('dph-wmode', 'inv'), wfix: LS.get('dph-wfix', 6) };
+  medState = { mat, a, b, wmode: LS.get('dph-wmode', DATA.anchos_pnoa_det ? 'pnoa' : 'inv'), wfix: LS.get('dph-wfix', 6) };
   renderMedicion(true);
 }
 function medCompute() {
@@ -765,7 +765,8 @@ function medCompute() {
   const anch = breakdown('anchura', 'v', mat, a, b), pav = breakdown('pavimento', 'v', mat, a, b);
   const known = Object.values(anch).reduce((s, v) => s + v, 0);
   if (Lm - known > 1) anch['sin dato'] = (anch['sin dato'] || 0) + (Lm - known);
-  const S = wmode === 'fix' ? Lm * wfix : Object.entries(anch).reduce((s, [k, m]) => s + m * (WIDTHS[k] ?? 6), 0);
+  const pn = wmode === 'pnoa' ? pnoaSurface(mat, a, b) : null;
+  const S = wmode === 'fix' ? Lm * wfix : pn ? pn.S : Object.entries(anch).reduce((s, [k, m]) => s + m * (WIDTHS[k] ?? 6), 0);
   const ctx = { L: Lm, S, MBC: 0, PEM: 0 };
   const mk = x => { const nf = info(x); return { ...x, u: nf.u, d: nf.d, l: nf.l, p: priceOf(x) }; };
   const rows = [];
@@ -777,7 +778,22 @@ function medCompute() {
   CAT.forEach((x, i) => { if (x.on && x.pctPem) rows.push({ ...mk(x), i, med: 1, p: Math.round(evalQ(x, ctx) * 100) / 100 }); });
   rows.sort((r1, r2) => r1.i - r2.i);
   const pem = rows.reduce((s2, r) => s2 + r.med * r.p, 0);
-  return { Lm, S, wm: S / (Lm || 1), anch, pav, rows, pem, gg: pem * GG / 100, bi: pem * BI / 100, mbc: ctx.MBC };
+  return { Lm, S, wm: S / (Lm || 1), anch, pav, rows, pem, gg: pem * GG / 100, bi: pem * BI / 100, mbc: ctx.MBC, pn };
+}
+/** Superficie con el ancho de asfalto medido sobre el PNOA; donde no hay medida, el ancho del inventario. */
+function pnoaSurface(mat, a, b) {
+  const det = DATA.anchos_pnoa_det, r = det && det.r[mat];
+  let S = 0, meas = 0, est = 0, done = 0;
+  const invW = pk => { const f = segAt('anchura', mat, pk); return WIDTHS[f ? f.properties.v : 'sin dato'] ?? 6; };
+  for (const t of r || []) {
+    const lo = Math.max(a, t[0]), hi = Math.min(b, t[1]); if (hi <= lo) continue;
+    if (t[3] != null) { S += (hi - lo) * t[3]; if (!t[5] || t[5][1] === '-') meas += hi - lo; else est += hi - lo; } else S += (hi - lo) * invW((lo + hi) / 2);
+    done += hi - lo;
+  }
+  // tramos fuera de los datos medidos
+  const rest = Math.max(0, (b - a) - done);
+  if (rest > 0.5) S += rest * invW((a + b) / 2);
+  return { S, pct: (b - a) ? meas / (b - a) * 100 : 0, pctE: (b - a) ? est / (b - a) * 100 : 0 };
 }
 function evalQ(x, ctx) {
   if (x.q === 'man') return +x.man || 0;
@@ -804,6 +820,7 @@ function renderMedicion(zoom) {
     </form>
     <div class="kpis"><div class="kpi"><small>Longitud</small><b>${fmtN(r.Lm)} m</b></div><div class="kpi"><small>Anchura media</small><b>${fmtN(r.wm, 2)} m</b></div><div class="kpi"><small>Superficie</small><b>${fmtN(r.S)} m²</b></div></div>
     <div class="sec"><h4>Anchura de cálculo</h4>
+      ${DATA.anchos_pnoa_det ? `<label class="ov"><input type="radio" name="md-w" value="pnoa" ${st.wmode === 'pnoa' ? 'checked' : ''}><span>Asfalto medido en la ortofoto PNOA, tramo a tramo${r.pn ? ` <span class="muted">(medido en el ${fmtN(r.pn.pct, 0)} % del tramo${r.pn.pctE >= 0.5 ? `, estimado en el ${fmtN(r.pn.pctE, 0)} %` : ''}; el resto, según inventario)</span>` : ''}</span></label>` : ''}
       <label class="ov"><input type="radio" name="md-w" value="inv" ${st.wmode === 'inv' ? 'checked' : ''}><span>Según inventario: &lt;5 m → <input class="mini" data-w="<5" value="${WIDTHS['<5']}">, 5–7 → <input class="mini" data-w="5-7" value="${WIDTHS['5-7']}">, &gt;7 → <input class="mini" data-w=">7" value="${WIDTHS['>7']}"> m</span></label>
       <label class="ov"><input type="radio" name="md-w" value="fix" ${st.wmode === 'fix' ? 'checked' : ''}><span>Anchura fija medida: <input class="mini" id="md-wfix" value="${st.wfix}"> m</span></label></div>
     <div class="sec"><h4>Inventario del tramo</h4>${bar(r.anch, 'anch')}${bar(r.pav, 'pav')}</div>
@@ -917,8 +934,185 @@ function printMedicion(r) {
     ${r.rows.map(x => `<tr><td>${esc(x.c)}</td><td>${esc(x.u)}</td><td>${esc(niceD(x.d))}</td><td class="n">${fmtN(x.med, 2)}</td><td class="n">${fmtN(x.p, 2)}</td><td class="n">${fmtN(x.med * x.p, 2)}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td colspan="5">PEM</td><td class="n">${fmtN(r.pem, 2)} €</td></tr><tr><td colspan="5">GG ${GG} % + BI ${BI} %</td><td class="n">${fmtN(r.gg + r.bi, 2)} €</td></tr>
     <tr><td colspan="5">IVA ${IVA} %</td><td class="n">${fmtN(iva, 2)} €</td></tr><tr><td colspan="5"><b>Presupuesto base de licitación</b></td><td class="n"><b>${fmtN(tot + iva, 2)} €</b></td></tr></tfoot></table>
-    <p class="doc-n">Medición calculada sobre el eje y el inventario de la red provincial. Presupuesto orientativo. Precios de la Base de precios de apoyo de la DGC (Orden Circular 4/2023, julio de 2023)${COEF !== 1 ? `, actualizados con un coeficiente ${fmtN(COEF, 3)}` : ''}${r.rows.some(x => x.pOver != null) ? '; algunos precios modificados por el usuario' : ''}.</p></div>`;
+    <p class="doc-n">Medición calculada sobre el eje y el inventario de la red provincial${r.pn ? `; superficie con el ancho de asfalto medido sobre la ortofoto PNOA en el ${fmtN(r.pn.pct, 0)} % del tramo` : ''}. Presupuesto orientativo. Precios de la Base de precios de apoyo de la DGC (Orden Circular 4/2023, julio de 2023)${COEF !== 1 ? `, actualizados con un coeficiente ${fmtN(COEF, 3)}` : ''}${r.rows.some(x => x.pOver != null) ? '; algunos precios modificados por el usuario' : ''}.</p></div>`;
   printPages([html], 'A4', `Medición ${st.mat}`, true);
+}
+
+/* ================================================================
+   Anchos medidos (PNOA) y secciones transversales (LiDAR)
+   ================================================================ */
+const secCache = {};
+async function loadSecciones(mat) {
+  if (mat in secCache) return secCache[mat];
+  try { const r = await fetch('data/secciones/' + encodeURIComponent(mat) + '.json'); secCache[mat] = r.ok ? await r.json() : null; }
+  catch { secCache[mat] = null; }
+  return secCache[mat];
+}
+let anState = null;
+async function openAnchos(mat, pk) {
+  await D.ready(); await Promise.all(['anchos_pnoa_det', 'anchura'].map(n => load(n).catch(() => null)));
+  mat = mat || mats()[0];
+  clearTools();
+  const sec = await loadSecciones(mat);
+  anState = { mat, pk: pk == null || isNaN(pk) ? 0 : pk, sec };
+  renderAnchos(true);
+}
+function anSummary(r) {
+  const c = r.filter(t => t[2] != null).map(t => t[2]).sort((a, b) => a - b), a = r.filter(t => t[3] != null).map(t => t[3]).sort((a, b) => a - b);
+  const med = v => v.length ? v[Math.floor(v.length / 2)] : null, L = r.reduce((s, t) => s + (t[1] - t[0]), 0) || 1;
+  const pc = r.filter(t => t[2] != null).reduce((s, t) => s + t[1] - t[0], 0) / L * 100, pa = r.filter(t => t[3] != null).reduce((s, t) => s + t[1] - t[0], 0) / L * 100;
+  return { cm: med(c), cmin: c[0], cmax: c[c.length - 1], am: med(a), amin: a[0], amax: a[a.length - 1], pc, pa };
+}
+function anChart(r, sel, end, sec) {
+  const W = 540, H = 190, ml = 34, mr = 8, mt = 10, mb = 24, iw = W - ml - mr, ih = H - mt - mb;
+  const vals = r.flatMap(t => [t[2], t[3]]).filter(v => v != null);
+  const ymax = Math.max(8, Math.ceil(Math.max(...vals, 0) + 0.5)), x = pk => ml + pk / (end || 1) * iw, y = v => mt + ih - v / ymax * ih;
+  const line = (k, col) => { let d = '', de = '', pen = false, prev = null;
+    for (const t of r) { const v = t[k]; if (v == null) { pen = false; prev = null; continue; }
+      const X = x((t[0] + t[1]) / 2), Y = y(v), est = t[5] && t[5][k - 2] !== '-';
+      if (est) { if (prev) de += 'M' + prev[0].toFixed(1) + ',' + prev[1].toFixed(1) + 'L' + X.toFixed(1) + ',' + Y.toFixed(1); pen = false; }
+      else { if (prev && !pen) de += 'M' + prev[0].toFixed(1) + ',' + prev[1].toFixed(1) + 'L' + X.toFixed(1) + ',' + Y.toFixed(1); d += (pen ? 'L' : 'M') + X.toFixed(1) + ',' + Y.toFixed(1); pen = true; }
+      prev = [X, Y]; }
+    return `<path d="${d}" fill="none" stroke="${col}" stroke-width="1.6"/><path d="${de}" fill="none" stroke="${col}" stroke-width="1.6" stroke-dasharray="3 3" opacity=".8"/>`; };
+  const gaps = r.filter(t => t[2] == null && t[3] == null).map(t => `<rect x="${x(t[0]).toFixed(1)}" y="${mt}" width="${Math.max(0.6, x(t[1]) - x(t[0])).toFixed(1)}" height="${ih}" fill="#ffe3e3" stroke="none"/>`).join('');
+  const yt = []; for (let v = 0; v <= ymax; v += 2) yt.push(`<line x1="${ml}" x2="${W - mr}" y1="${y(v)}" y2="${y(v)}" stroke="#e9ecef"/><text x="${ml - 4}" y="${y(v) + 3}" text-anchor="end">${v}</text>`);
+  const step = end > 20000 ? 5000 : end > 8000 ? 2000 : end > 3000 ? 1000 : 500, xt = [];
+  for (let p = 0; p <= end; p += step) xt.push(`<text x="${x(p)}" y="${H - 8}" text-anchor="middle">${fmtPK(p)}</text>`);
+  const secTicks = sec ? sec.s.map(q => `<line x1="${x(q.pk).toFixed(1)}" x2="${x(q.pk).toFixed(1)}" y1="${mt + ih}" y2="${mt + ih + 3}" stroke="#868e96"/>`).join('') : '';
+  return `<svg id="an-chart" viewBox="0 0 ${W} ${H}" class="an-chart" role="img" aria-label="Anchos medidos a lo largo de la carretera">
+    ${gaps}${yt.join('')}${xt.join('')}${secTicks}${line(3, '#e67700')}${line(2, '#0b7285')}
+    <line id="an-cur" x1="${x(sel)}" x2="${x(sel)}" y1="${mt}" y2="${mt + ih}" stroke="#d6336c" stroke-width="1.5"/>
+    <text x="${ml}" y="${mt - 1}" font-size="9" fill="#868e96">m</text>
+    <rect x="${ml}" y="${mt}" width="${iw}" height="${ih}" fill="transparent" stroke="none" data-x0="${ml}" data-iw="${iw}" data-end="${end}" style="cursor:crosshair"/></svg>`;
+}
+const fmtP = v => (v == null ? '—' : (v > 0 ? '+' : '') + fmtN(v, 1) + ' %');
+const fmtT = v => (v == null ? '—' : v >= 20 ? 'vertical' : fmtN(v, 1) + ':1');
+function secSvg(q) {
+  const W = 540, H = 210, ml = 30, mr = 8, mt = 12, mb = 22, iw = W - ml - mr, ih = H - mt - mb;
+  const xs = q.x, zs = q.z, xmin = -15, xmax = 15;
+  const zc = zs.filter((z, i) => xs[i] >= xmin && xs[i] <= xmax), zmid = (Math.min(...zc) + Math.max(...zc)) / 2;
+  // misma escala horizontal y vertical (×2 en vertical para que se lea el bombeo)
+  const zr = Math.max(...zc) - Math.min(...zc), sx = iw / (xmax - xmin), ex = Math.max(0.25, Math.min(2, (ih - 24) / ((zr || 1) * sx))), sz = sx * ex, half = ih / 2 / sz;
+  const X = v => ml + (v - xmin) * sx, Z = v => mt + ih / 2 - (v - zmid) * sz;
+  const pts = xs.map((v, i) => X(v).toFixed(1) + ',' + Z(zs[i]).toFixed(1)).join(' ');
+  const zAt = o => { for (let i = 1; i < xs.length; i++) if (xs[i] >= o) { const t = (o - xs[i - 1]) / ((xs[i] - xs[i - 1]) || 1); return zs[i - 1] + (zs[i] - zs[i - 1]) * t; } return zs[zs.length - 1]; };
+  const band = (a, b, col, h) => a == null || b == null ? '' : `<line x1="${X(a)}" x2="${X(b)}" y1="${Z(Math.max(zAt(a), zAt(b))) - h}" y2="${Z(Math.max(zAt(a), zAt(b))) - h}" stroke="${col}" stroke-width="3"/>`;
+  const dim = (a, b, txt, h) => a == null || b == null ? '' : `<text x="${(X(a) + X(b)) / 2}" y="${Z(Math.max(zAt(a), zAt(b))) - h - 4}" text-anchor="middle" fill="#495057">${txt}</text>`;
+  const grid = []; for (let v = -15; v <= 15; v += 5) grid.push(`<line x1="${X(v)}" x2="${X(v)}" y1="${mt}" y2="${mt + ih}" stroke="#f1f3f5"/><text x="${X(v)}" y="${H - 7}" text-anchor="middle">${v}</text>`);
+  for (let k = -3; k <= 3; k++) { const z = Math.round(zmid) + k; if (Math.abs(z - zmid) < half) grid.push(`<line x1="${ml}" x2="${W - mr}" y1="${Z(z)}" y2="${Z(z)}" stroke="#f1f3f5"/><text x="${ml - 3}" y="${Z(z) + 3}" text-anchor="end">${z}</text>`); }
+  return `<svg viewBox="0 0 ${W} ${H}" class="an-chart" role="img" aria-label="Sección transversal">
+    ${grid.join('')}<polyline points="${pts}" fill="none" stroke="#5c3d2e" stroke-width="1.8"/>
+    ${band(q.a1, q.a2, '#e67700', 7)}${band(q.c1, q.c2, '#0b7285', 13)}
+    ${dim(q.c1, q.c2, q.cal != null ? 'calzada ' + fmtN(q.cal, 2) + ' m' : '', 13)}
+    <text x="${W - mr}" y="${mt + 8}" text-anchor="end" fill="#868e96">escala vertical ×${fmtN(ex, 1)} · cotas en m</text></svg>`;
+}
+function secBlock(q, fuente, tipo) {
+  const m = v => (v == null ? '—' : fmtN(v, 2) + ' m');
+  const tal = v => v ? (v[0] > 0 ? 'desmonte ' : 'terraplén ') + (v[1] ? '≈ ' + fmtT(v[1]) + ', ' : '') + 'h ≈ ' + fmtN(Math.abs(v[0]), 1) + ' m' : '—';
+  return `${secSvg(q)}
+    <dl class="kv"><dt>Tipo</dt><dd>${esc(q.tipo || '—')}</dd><dt>Calzada / asfalto</dt><dd>${m(q.cal)} / ${m(q.asf)}</dd>
+      ${q.pi != null || q.pd != null ? `<dt>Pendiente transversal</dt><dd>izq. ${fmtP(q.pi)} · dcha. ${fmtP(q.pd)}</dd>` : ''}
+      ${q.bi != null || q.bd != null ? `<dt>Berma o arcén</dt><dd>izq. ${m(q.bi)} · dcha. ${m(q.bd)}</dd>` : ''}
+      ${q.ci || q.cd ? `<dt>Cuneta</dt><dd>izq. ${q.ci ? fmtN(q.ci[0], 1) + ' × ' + fmtN(q.ci[1], 2) + ' m' : '—'} · dcha. ${q.cd ? fmtN(q.cd[0], 1) + ' × ' + fmtN(q.cd[1], 2) + ' m' : '—'}</dd>` : ''}
+      <dt>Talud izquierdo</dt><dd>${tal(q.ti)}</dd><dt>Talud derecho</dt><dd>${tal(q.td)}</dd></dl>
+    ${tipo ? `<div class="sec"><h4>Sección tipo del tramo · PK ${fmtPK(tipo.ini)} – ${fmtPK(tipo.fin)}</h4><p style="margin:0">${esc(tipo.desc)}</p></div>` : ''}
+    <p class="muted" style="font-size:12px" id="an-src">${esc(fuente || '')}</p>`;
+}
+/* Sección con el MDT02 del IGN (LiDAR 2ª cobertura, malla de 2 m), consultada punto a punto al WMS del MDT (GetFeatureInfo, con CORS). */
+const MDT02 = 'https://servicios.idee.es/wms-inspire/mdt';
+const mdt02Cache = new Map();
+async function mdt02Z(x, y) {
+  const u = `${MDT02}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetFeatureInfo&LAYERS=EL.ElevationGridCoverage&QUERY_LAYERS=EL.ElevationGridCoverage&STYLES=&CRS=EPSG:25830&BBOX=${(x - 1).toFixed(2)},${(y - 1).toFixed(2)},${(x + 1).toFixed(2)},${(y + 1).toFixed(2)}&WIDTH=3&HEIGHT=3&I=1&J=1&INFO_FORMAT=application/json`;
+  const r = await fetch(u); if (!r.ok) throw new Error('HTTP ' + r.status);
+  const j = await r.json(), v = j.features && j.features[0] && j.features[0].properties.GRAY_INDEX;
+  return v == null || v < -100 ? null : v;
+}
+function mdtSide(xs, zs, e, sg) {
+  const zp = zs[xs.indexOf(0)], pts = xs.map((o, i) => [o * sg, zs[i] - zp]).filter(p => p[0] >= Math.abs(e) + 0.5 && p[0] <= Math.abs(e) + 15);
+  if (pts.length < 4) return null;
+  let iMax = 0; pts.forEach((p, i) => { if (Math.abs(p[1]) > Math.abs(pts[iMax][1])) iMax = i; });
+  const h = pts[iMax][1]; if (Math.abs(h) < 0.6) return null;
+  let best = 0;
+  for (let a = 0; a <= iMax; a++) for (let b = a + 2; b <= iMax; b++) best = Math.max(best, Math.abs(pts[b][1] - pts[a][1]) / (pts[b][0] - pts[a][0]));
+  return [Math.round(h * 10) / 10, best > 0 ? Math.round(10 / best) / 10 : null];
+}
+async function liveMdt02(q, tipo) {
+  if (!q.ll || !q.n) return;
+  const key = q.ll.join(',');
+  let res = mdt02Cache.get(key);
+  if (!res) {
+    const src = document.getElementById('an-src'); if (src) src.innerHTML = '<span class="spin"></span> Consultando el MDT02 del IGN (malla de 2 m)…';
+    // normal en UTM 30 a partir de dos puntos en UTM 29
+    const c29 = UTM.fwd(q.ll[0], q.ll[1], 29), p2 = UTM.inv(c29.x + q.n[0] * 10, c29.y + q.n[1] * 10, 29);
+    const c = UTM.fwd(q.ll[0], q.ll[1], 30), d = UTM.fwd(p2.lat, p2.lng, 30), L0 = Math.hypot(d.x - c.x, d.y - c.y) || 1;
+    const nx = (d.x - c.x) / L0, ny = (d.y - c.y) / L0, xs = [];
+    for (let o = -16; o <= 16; o += 2) xs.push(o);  // una cota por celda de 2 m
+    const zs = new Array(xs.length).fill(null); let next = 0;
+    const worker = async () => { while (next < xs.length) { const i = next++; try { zs[i] = await mdt02Z(c.x + nx * xs[i], c.y + ny * xs[i]); } catch { zs[i] = null; } } };
+    await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map(worker));
+    const ok = zs.filter(v => v != null).length;
+    if (ok < xs.length * 0.7) { res = { error: true }; }
+    else {
+      for (let i = 0; i < zs.length; i++) if (zs[i] == null) { const a = zs.slice(0, i).reverse().find(v => v != null), b = zs.slice(i + 1).find(v => v != null); zs[i] = a != null && b != null ? (a + b) / 2 : (a ?? b); }
+      res = { xs, zs };
+    }
+    mdt02Cache.set(key, res);
+  }
+  const box = document.getElementById('an-secbox');
+  if (!box || !anState || !anState.cur || anState.cur.pk !== q.pk) return;
+  if (res.error) { const src = document.getElementById('an-src'); if (src) src.textContent = 'No se pudo consultar el MDT02 del IGN; se muestra el MDT05.'; return; }
+  const e1 = q.a1 ?? q.c1 ?? -2.5, e2 = q.a2 ?? q.c2 ?? 2.5;
+  const ti = mdtSide(res.xs, res.zs, e1, -1), td = mdtSide(res.xs, res.zs, e2, 1);
+  const hi = (ti || [0])[0], hd = (td || [0])[0];
+  const q2 = { ...q, x: res.xs, z: res.zs.map(v => Math.round(v * 100) / 100), ti, td,
+    tipo: !ti && !td ? 'A nivel' : hi >= 0 && hd >= 0 ? 'Desmonte' : hi <= 0 && hd <= 0 ? 'Terraplén' : 'Media ladera' };
+  box.innerHTML = secBlock(q2, 'Terreno: MDT02 del IGN (LiDAR de la 2.ª cobertura, malla de 2 m), consultado ahora en su servicio WMS. Anchos: ortofoto PNOA. Sin cunetas ni bombeo, que necesitan la nube de puntos.', tipo);
+}
+const estTxt = (t, i, det) => (t[5] && t[5][i] !== '-' ? ` <span class="muted">(${esc((det.est || {})[t[5][i]] || 'estimado')})</span>` : '');
+function renderAnchos(zoom) {
+  const st = anState, det = DATA.anchos_pnoa_det, r = det && det.r[st.mat] ? det.r[st.mat] : [], end = roadEnd(st.mat);
+  const t = r.find(q => st.pk >= q[0] - 0.5 && st.pk <= q[1] + 0.5);
+  const sm = anSummary(r), m = v => (v == null ? '—' : fmtN(v, 2) + ' m');
+  const sec = st.sec, q = sec ? sec.s.reduce((b, x) => (!b || Math.abs(x.pk - st.pk) < Math.abs(b.pk - st.pk) ? x : b), null) : null;
+  const tipo = sec && sec.tipos ? sec.tipos.find(x => st.pk >= x.ini && st.pk <= x.fin) : null;
+  st.cur = q;
+  openPanel(`<div class="ph"><div><h3>Anchos y secciones</h3><p>Medidos sobre la ortofoto PNOA${sec ? ' y el LiDAR' : ''}</p></div></div>
+    <form class="ed-form" onsubmit="return false"><div class="ef-row"><label class="ef"><span>Carretera</span><select id="an-mat">${matOptions(st.mat)}</select></label>
+      <label class="ef" style="max-width:120px"><span>PK</span><input id="an-pk" value="${fmtPK(st.pk)}"></label></div></form>
+    ${r.length ? `<div class="kpis"><div class="kpi"><small>Calzada (mediana)</small><b>${m(sm.cm)}</b></div><div class="kpi"><small>Asfalto (mediana)</small><b>${m(sm.am)}</b></div><div class="kpi"><small>Medido</small><b>${fmtN(sm.pa, 0)} %</b></div></div>
+    <div class="sec"><h4>Ancho a lo largo de la carretera</h4>${anChart(r, st.pk, end, sec)}
+      <div class="lg-inline"><span><i style="background:#0b7285"></i>Calzada entre líneas de borde</span><span><i style="background:#e67700"></i>Asfalto total</span><span><i style="background:repeating-linear-gradient(90deg,#868e96 0 3px,transparent 3px 6px)"></i>Estimado (huecos cortos o arbolado)</span><span><i style="background:#ffe3e3"></i>Sin dato</span></div>
+      <p class="muted" style="font-size:12px;margin:4px 0 0">Pulsa en el gráfico para ir a ese PK. Calzada: ${m(sm.cmin)} a ${m(sm.cmax)} · asfalto: ${m(sm.amin)} a ${m(sm.amax)}.</p></div>
+    <div class="sec"><h4>En el PK ${fmtPK(st.pk)}</h4><dl class="kv">
+      <dt>Calzada</dt><dd>${t ? m(t[2]) + estTxt(t, 0, det) : '—'}</dd><dt>Asfalto</dt><dd>${t ? m(t[3]) + estTxt(t, 1, det) : '—'}${t ? ` <span class="muted">· tramo ${fmtPK(t[0])} – ${fmtPK(t[1])}</span>` : ''}</dd>
+      ${t && t[4] && (t[2] == null || t[3] == null) ? `<dt>Observación</dt><dd>${esc(det.obs[t[4]] || '')}</dd>` : ''}</dl></div>`
+    : '<div class="sec"><p class="muted">Todavía no hay anchos medidos para esta carretera.</p></div>'}
+    <div class="sec"><h4>Sección transversal${q ? ' · PK ' + fmtPK(q.pk) : ''}</h4>
+      ${q ? `<div id="an-secbox">${secBlock(q, q.src === 'mdt' ? 'Terreno: en esta sección no hay suficientes puntos LiDAR de suelo (arbolado denso, puente u obra); se usa el MDT05 del IGN mientras se consulta el MDT02.' : sec.fuente, tipo)}</div>
+        <div class="actions" style="margin-top:4px"><button class="btn" id="an-prev">◀ Anterior</button><button class="btn" id="an-next">Siguiente ▶</button></div>`
+      : `<p class="muted">Las secciones transversales de esta carretera todavía no están calculadas.</p>`}</div>
+    <div class="actions"><button class="btn" id="an-csv">Descargar CSV</button></div>`, true);
+  const chart = $('#an-chart rect[data-iw]');
+  if (chart) chart.onclick = e => { const b = chart.getBoundingClientRect(), f = (e.clientX - b.left) / b.width; anState.pk = Math.round(f * end); renderAnchos(); };
+  $('#an-mat').onchange = e => openAnchos(e.target.value, 0);
+  $('#an-pk').onchange = e => { const v = parsePK(e.target.value); if (!isNaN(v)) { anState.pk = Math.max(0, Math.min(end, v)); renderAnchos(); } };
+  const stepSec = d => { const i = sec.s.indexOf(q), n = sec.s[Math.max(0, Math.min(sec.s.length - 1, i + d))]; anState.pk = n.pk; renderAnchos(); };
+  if ($('#an-prev')) { $('#an-prev').onclick = () => stepSec(-1); $('#an-next').onclick = () => stepSec(1); }
+  if (q) liveMdt02(q, tipo);
+  $('#an-csv').onclick = () => {
+    const rows = [['PK inicio', 'PK fin', 'Calzada entre líneas (m)', 'Asfalto total (m)', 'Observación'].join(';')]
+      .concat(r.map(t => [fmtPK(t[0]), fmtPK(t[1]), t[2] == null ? '' : fmt2(t[2]), t[3] == null ? '' : fmt2(t[3]), (t[2] == null || t[3] == null) && t[4] ? det.obs[t[4]] : ''].join(';')));
+    if (sec) rows.push('', ['PK sección', 'Tipo', 'Calzada (m)', 'Asfalto (m)', 'Pte. izq. (%)', 'Pte. dcha. (%)', 'Berma izq. (m)', 'Berma dcha. (m)', 'Talud izq.', 'Talud dcha.'].join(';'),
+      ...sec.s.map(x => [fmtPK(x.pk), x.tipo || '', x.cal == null ? '' : fmt2(x.cal), x.asf == null ? '' : fmt2(x.asf), x.pi == null ? '' : fmtN(x.pi, 1), x.pd == null ? '' : fmtN(x.pd, 1), x.bi == null ? '' : fmt2(x.bi), x.bd == null ? '' : fmt2(x.bd),
+        x.ti ? (x.ti[0] > 0 ? 'D ' : 'T ') + fmtT(x.ti[1]) : '', x.td ? (x.td[0] > 0 ? 'D ' : 'T ') + fmtT(x.td[1]) : ''].join(';')));
+    download(`anchos_${st.mat}.csv`, '\ufeff' + rows.join('\r\n'), 'text/csv;charset=utf-8');
+  };
+  // marcador en el mapa
+  medLayer.clearLayers();
+  const ll = axisPoint(st.mat, st.pk);
+  if (ll) { L.circleMarker(ll, { radius: 7, color: '#d6336c', weight: 3, fillColor: '#fff', fillOpacity: 1 }).addTo(medLayer);
+    highlight(segs(st.mat)); if (zoom) map.fitBounds(L.latLngBounds(segs(st.mat).flatMap(f => partsOf(f.geometry)[0].map(c => [c[1], c[0]]))), { paddingTopLeft: [610, 20], paddingBottomRight: [20, 20] });
+    else if (!map.getBounds().pad(-0.1).contains(ll)) map.panTo(ll); }
 }
 
 /* ================================================================
@@ -931,6 +1125,7 @@ function menu() {
       <button class="tool" data-tool="planos"><b>Serie de planos</b><span>Planta a escala de una carretera, hoja a hoja, con perfil opcional</span></button>
       <button class="tool" data-tool="perfil"><b>Perfil longitudinal</b><span>Cotas y pendientes del terreno a lo largo del eje</span></button>
       <button class="tool" data-tool="medicion"><b>Mediciones</b><span>Longitudes, superficies y presupuesto entre dos PK</span></button>
+      <button class="tool" data-tool="anchos"><b>Anchos y secciones</b><span>Calzada y asfalto medidos en la ortofoto PNOA y secciones transversales del LiDAR</span></button>
     </div>`);
 }
 $('#b-tools').onclick = menu;
@@ -939,10 +1134,11 @@ document.addEventListener('click', e => {
   const t = b.dataset.tool, mat = b.dataset.mat, pk = b.dataset.pk ? +b.dataset.pk : NaN;
   if (t === 'planos') openPlanos(mat);
   else if (t === 'perfil') openProfile(mat);
+  else if (t === 'anchos') openAnchos(mat, isNaN(pk) ? 0 : pk);
   else if (t === 'medicion') openMedicion(mat, isNaN(pk) ? undefined : Math.max(0, pk - 500), isNaN(pk) ? undefined : pk + 500);
 });
 // limpiar capas de herramientas al cerrar el panel
 $('#panel-close').addEventListener('click', () => { frameLayer.clearLayers(); medLayer.clearLayers(); if (pickCb) pickEnd(); });
 
-window.DPH_TOOLS = { openPlanos, openProfile, openMedicion, computeSheets, profileData, profileStats, axisParts, axisPoint, nearest, breakdown, segAt, mats, roadEnd, roadInfo, segs, parsePK };
+window.DPH_TOOLS = { openPlanos, openProfile, openMedicion, openAnchos, loadSecciones, pnoaSurface, computeSheets, profileData, profileStats, axisParts, axisPoint, nearest, breakdown, segAt, mats, roadEnd, roadInfo, segs, parsePK };
 })();

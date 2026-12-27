@@ -82,6 +82,18 @@ const findMuni = name => { const n = norm(name); const all = DATA.municipios.fea
 /* ================================================================
    Funciones que puede usar el modelo
    ================================================================ */
+function anchoPK(mat, m) {
+  const r = DATA.anchos_pnoa_det && DATA.anchos_pnoa_det.r[mat]; if (!r) return {};
+  const t = r.find(q => m >= q[0] - 0.5 && m <= q[1] + 0.5); if (!t) return {};
+  return { calzada_medida_m: t[2], asfalto_medido_m: t[3], tramo_medido: `${fmtPK(t[0])}–${fmtPK(t[1])}` };
+}
+function anchoResumen(mat) {
+  const r = DATA.anchos_pnoa_det && DATA.anchos_pnoa_det.r[mat]; if (!r || !r.length) return null;
+  const med = a => { a = a.filter(v => v != null).sort((x, y) => x - y); return a.length ? a[Math.floor(a.length / 2)] : null; };
+  const L = r.reduce((s2, t) => s2 + t[1] - t[0], 0) || 1, c = r.map(t => t[2]), a = r.map(t => t[3]);
+  return { calzada_mediana_m: med(c), calzada_min_m: med(c) != null ? Math.min(...c.filter(v => v != null)) : null, calzada_max_m: med(c) != null ? Math.max(...c.filter(v => v != null)) : null,
+    asfalto_mediana_m: med(a), porcentaje_medido: Math.round(r.filter(t => t[3] != null).reduce((s2, t) => s2 + t[1] - t[0], 0) / L * 100) };
+}
 const TOOLS = [
   { name: 'buscar', description: 'Busca carreteras provinciales (HU-), caminos (HV-), otras carreteras (estatales, autonómicas), municipios y núcleos por matrícula o por nombre. Úsala cuando el usuario cite un lugar o una carretera de forma imprecisa.',
     input_schema: { type: 'object', properties: { texto: { type: 'string' } }, required: ['texto'] },
@@ -112,7 +124,8 @@ const TOOLS = [
         trafico: dedup(DATA.trafico.features.filter(f => f.properties.mat === mat)).sort((a, c) => a.properties.ini - c.properties.ini).map(f => ({ pk: `${fmtPK(f.properties.ini)}–${fmtPK(f.properties.fin)}`, imd: f.properties.imd, imd_pesados: f.properties.imdp, categoria: f.properties.cat, origen: f.properties.sis,
           ...(prevOf(DATA.trafico.features, f).length ? { imd_dato_anterior: prevOf(DATA.trafico.features, f).map(g => g.properties.imd) } : {}) })),
         limitaciones: ev('limitaciones', f => ({ pk: `${fmtPK(f.properties.ini)}–${fmtPK(f.properties.fin)}`, motivo: f.properties.razon, ubicacion: f.properties.ubic, masa: f.properties.masa, anchura: f.properties.anch, altura: f.properties.alt })),
-        aforos: ev('aforos', f => ({ pk: fmtPK(f.properties.pk), tipo: f.properties.tipo, año: f.properties.anyo, imd: f.properties.imd, pesados_pct: f.properties.pes })) };
+        aforos: ev('aforos', f => ({ pk: fmtPK(f.properties.pk), tipo: f.properties.tipo, año: f.properties.anyo, imd: f.properties.imd, pesados_pct: f.properties.pes })),
+        ancho_medido_pnoa: anchoResumen(mat) };
     } },
   { name: 'consultar_pk', description: 'Qué hay en un PK concreto de una carretera provincial: anchura, pavimento, tráfico, limitaciones, coordenadas. Por defecto centra el mapa allí y abre la ficha.',
     input_schema: { type: 'object', properties: { matricula: { type: 'string' }, pk: { type: ['string', 'number'], description: "PK como '12+300' o en metros (12300)" }, ir_al_punto: { type: 'boolean' } }, required: ['matricula', 'pk'] },
@@ -125,7 +138,7 @@ const TOOLS = [
       if (ir_al_punto) D.gotoPK(mat, m);
       const tr = s('trafico');
       return { matricula: mat, pk: fmtPK(m), denominacion: T.roadInfo(mat).den, anchura: lbl('anch', s('anchura').v), pavimento: lbl('pav', s('pavimento').v),
-        imd: tr.imd, imd_pesados: tr.imdp, categoria_pesados: tr.cat, limitaciones_a_menos_de_1km: lim,
+        imd: tr.imd, imd_pesados: tr.imdp, categoria_pesados: tr.cat, limitaciones_a_menos_de_1km: lim, ...anchoPK(mat, m),
         coordenadas: { lat: +ll.lat.toFixed(6), lng: +ll.lng.toFixed(6), x_utm29: Math.round(u.x), y_utm29: Math.round(u.y) } };
     } },
   { name: 'filtrar_tramos', description: 'Busca en toda la red (o en una carretera) los tramos que cumplen una condición sobre una capa del inventario, y los resalta en el mapa. Capas y campos: ' +
@@ -220,14 +233,14 @@ const TOOLS = [
         pendiente_max_pct: Math.round(st.maxG * 10) / 10, en_pk: fmtPK(st.maxAt || 0),
         tramos_sobre_umbral: st.steep.slice(0, 30).map(s => ({ pk: `${fmtPK(s.a)}–${fmtPK(s.b)}`, pendiente_pct: Math.round(s.g * 10) / 10 })), fuente: pts.src, preciso: !!pts.precise };
     } },
-  { name: 'abrir_herramienta', description: 'Abre una herramienta del visor ya rellenada: "planos" (serie de planos a escala para imprimir), "perfil" (perfil longitudinal) o "medicion" (medición y presupuesto entre dos PK).',
-    input_schema: { type: 'object', properties: { herramienta: { type: 'string', enum: ['planos', 'perfil', 'medicion'] }, matricula: { type: 'string' }, pk_inicio: { type: ['string', 'number'] }, pk_fin: { type: ['string', 'number'] }, escala: { type: 'number', description: 'solo planos: denominador, p. ej. 2000' } }, required: ['herramienta', 'matricula'] },
+  { name: 'abrir_herramienta', description: 'Abre una herramienta del visor ya rellenada: "planos" (serie de planos a escala para imprimir), "perfil" (perfil longitudinal) "medicion" (medición y presupuesto entre dos PK) o "anchos" (anchos medidos en la ortofoto PNOA y secciones transversales del LiDAR).',
+    input_schema: { type: 'object', properties: { herramienta: { type: 'string', enum: ['planos', 'perfil', 'medicion', 'anchos'] }, matricula: { type: 'string' }, pk_inicio: { type: ['string', 'number'] }, pk_fin: { type: ['string', 'number'] }, escala: { type: 'number', description: 'solo planos: denominador, p. ej. 2000' } }, required: ['herramienta', 'matricula'] },
     label: i => `Abrir ${i.herramienta} · ${normMat(i.matricula)}`,
     run({ herramienta, matricula, pk_inicio, pk_fin, escala }) {
       const mat = normMat(matricula); if (!roadExists(mat)) return { error: `No existe ${mat}` };
       const a = pk_inicio != null ? pkIn(pk_inicio) : undefined, b = pk_fin != null ? pkIn(pk_fin) : undefined;
       const esc_ = [500, 1000, 2000, 5000, 10000, 25000].includes(+escala) ? { scale: +escala } : null;
-      if (herramienta === 'planos') T.openPlanos(mat, a, b, false, esc_); else if (herramienta === 'perfil') T.openProfile(mat, a, b); else T.openMedicion(mat, a, b);
+      if (herramienta === 'planos') T.openPlanos(mat, a, b, false, esc_); else if (herramienta === 'perfil') T.openProfile(mat, a, b); else if (herramienta === 'anchos') T.openAnchos(mat, a || 0); else T.openMedicion(mat, a, b);
       return { ok: true, abierta: herramienta, matricula: mat, tramo: a != null || b != null ? `${fmtPK(a || 0)}–${fmtPK(b != null ? b : T.roadEnd(mat))}` : 'completa', escala: esc_ ? esc_.scale : undefined,
         nota: 'La herramienta se ha abierto en el panel lateral; el usuario puede ajustar las opciones.' };
     } },
@@ -269,7 +282,7 @@ const b = x => `<b>${esc(x)}</b>`;
 const pl = (n, s, p) => `${fmtN(n)} ${n === 1 ? s : (p || s + 's')}`;
 const rangeLen = pk => { const [a, c] = String(pk).split('–'); return T.parsePK(c) - T.parsePK(a); };
 const SRC = {
-  buscar: 'carreteras, caminos, otras redes, municipios y núcleos', ficha_carretera: 'eje e inventario de la carretera (anuario 2024)', consultar_pk: 'inventario de anchura, pavimento, tráfico y limitaciones',
+  buscar: 'carreteras, caminos, otras redes, municipios y núcleos', ficha_carretera: 'eje e inventario de la carretera (anuario 2024) y anchos medidos en la ortofoto PNOA', consultar_pk: 'inventario de anchura, pavimento, tráfico y limitaciones, y anchos medidos en la ortofoto PNOA',
   filtrar_tramos: 'inventario del visor', estadisticas_red: 'ejes e inventario del visor', red_en_municipio: 'ejes y términos municipales', punto_mas_cercano: 'ejes de la red provincial',
   perfil_longitudinal: 'cotas del terreno sobre el eje', listar_limitaciones: 'capa de limitaciones', ranking: 'ejes y capa de tráfico'
 };
@@ -297,19 +310,19 @@ function answer(name, input, r, focus) {
       if (focus === 'longitud') return head + `<p>Mide <b>${kmS(r.longitud_m / 1000)}</b> (PK 0+000 a ${fmtPK(r.longitud_m)}), de ${esc(r.origen || '—')} a ${esc(r.final || '—')}.</p>`;
       if (focus === 'recorrido') return head + `<p>Va de <b>${esc(r.origen || '—')}</b> a <b>${esc(r.final || '—')}</b>, con ${kmS(r.longitud_m / 1000)}. Zona de conservación ${esc(r.zona_conservacion || '—')}.</p>`;
       if (focus === 'trafico') return head + `<p>Tráfico por tramos (dato más reciente):</p>${ul(r.trafico.map(t => `PK ${esc(t.pk)}: <b>${fmtN(t.imd)} veh/día</b>, ${fmtN(t.imd_pesados)} pesados (${esc(t.categoria)}, ${esc(t.origen)})${t.imd_dato_anterior ? ` · <span class="ai-more">campaña anterior: ${t.imd_dato_anterior.map(v => fmtN(v)).join(', ')} veh/día</span>` : ''}`))}`;
-      if (focus === 'anchura') return head + `<p>Anchura de calzada por tramos:</p>${ul(r.anchura.map(t => `PK ${esc(t.pk)}: <b>${esc(t.clase)}</b>`))}`;
+      if (focus === 'anchura') return head + (r.ancho_medido_pnoa ? `<p>Medido en la ortofoto PNOA: calzada entre líneas <b>${fmtN(r.ancho_medido_pnoa.calzada_mediana_m, 2)} m</b> de mediana (${fmtN(r.ancho_medido_pnoa.calzada_min_m, 2)} a ${fmtN(r.ancho_medido_pnoa.calzada_max_m, 2)} m) y asfalto <b>${fmtN(r.ancho_medido_pnoa.asfalto_mediana_m, 2)} m</b>; medido en el ${r.ancho_medido_pnoa.porcentaje_medido} % de la carretera.</p>` : '') + `<p>Anchura de calzada por tramos (inventario):</p>${ul(r.anchura.map(t => `PK ${esc(t.pk)}: <b>${esc(t.clase)}</b>`))}`;
       if (focus === 'pavimento') return head + `<p>Pavimento por tramos:</p>${ul(r.pavimento.map(t => `PK ${esc(t.pk)}: <b>${esc(t.tipo)}</b>`))}`;
       if (focus === 'limitaciones') return head + (r.limitaciones.length ? `<p>${pl(r.limitaciones.length, 'limitación', 'limitaciones')}:</p>${ul(r.limitaciones.map(l => `PK ${esc(l.pk)}: ${esc(l.motivo || 'limitación')}${l.ubicacion ? ' (' + esc(l.ubicacion) + ')' : ''}${[l.masa && 'masa ' + l.masa, l.anchura && 'anchura ' + l.anchura, l.altura && 'altura ' + l.altura].filter(Boolean).map(x => ' · <b>' + esc(x) + '</b>').join('')}`))}` : '<p>No tiene limitaciones en el inventario.</p>');
       if (focus === 'aforos') return head + (r.aforos.length ? ul(r.aforos.map(a => `PK ${esc(a.pk)} · aforo ${esc(String(a.tipo).toLowerCase())} ${a.año}: <b>${fmtN(a.imd)} veh/día</b>, ${fmtN(a.pesados_pct, 1)} % pesados`)) : '<p>No tiene estaciones de aforo.</p>');
       return head + `<p>De ${esc(r.origen || '—')} a ${esc(r.final || '—')} · <b>${kmS(r.longitud_m / 1000)}</b> · zona ${esc(r.zona_conservacion || '—')}</p>` + ul([
-        `Anchura: ${agg(r.anchura, 'clase').map(([k, m]) => `${esc(k)} ${kmS(m / 1000)}`).join(' · ') || 'sin dato'}`,
+        `Anchura: ${agg(r.anchura, 'clase').map(([k, m]) => `${esc(k)} ${kmS(m / 1000)}`).join(' · ') || 'sin dato'}${r.ancho_medido_pnoa && r.ancho_medido_pnoa.calzada_mediana_m != null ? ` · medida en PNOA: calzada ${fmtN(r.ancho_medido_pnoa.calzada_mediana_m, 2)} m, asfalto ${fmtN(r.ancho_medido_pnoa.asfalto_mediana_m, 2)} m (medianas)` : ''}`,
         `Pavimento: ${agg(r.pavimento, 'tipo').map(([k, m]) => `${esc(k)} ${kmS(m / 1000)}`).join(' · ') || 'sin dato'}`,
         `IMD: ${imds.length ? (Math.min(...imds) === Math.max(...imds) ? fmtN(imds[0]) : `${fmtN(Math.min(...imds))} a ${fmtN(Math.max(...imds))}`) + ' veh/día' : 'sin dato'}`,
         `Limitaciones: ${r.limitaciones.length ? r.limitaciones.map(l => `PK ${esc(l.pk.split('–')[0])}${l.masa ? ' ' + esc(l.masa) : ''}`).join(', ') : 'ninguna'}`,
         `Estaciones de aforo: ${r.aforos.length || 'ninguna'}`]);
     }
     case 'consultar_pk': return `<p>${b(r.matricula + ' · PK ' + r.pk)} (${esc(r.denominacion || '')})</p>` + ul([
-      `Anchura: ${esc(r.anchura || 'sin dato')}`, `Pavimento: ${esc(r.pavimento || 'sin dato')}`,
+      `Anchura (inventario): ${esc(r.anchura || 'sin dato')}${r.tramo_medido ? ` · medida en PNOA: calzada ${r.calzada_medida_m != null ? fmtN(r.calzada_medida_m, 2) + ' m' : 'sin medida'}, asfalto ${r.asfalto_medido_m != null ? fmtN(r.asfalto_medido_m, 2) + ' m' : 'sin medida'}` : ''}`, `Pavimento: ${esc(r.pavimento || 'sin dato')}`,
       `IMD: ${r.imd != null ? `${fmtN(r.imd)} veh/día (${fmtN(r.imd_pesados)} pesados, ${esc(r.categoria_pesados)})` : 'sin dato'}`,
       r.limitaciones_a_menos_de_1km.length ? `Limitaciones a menos de 1 km: ${r.limitaciones_a_menos_de_1km.map(l => `PK ${esc(l.pk)} ${esc(l.motivo || '')}${l.masa ? ' (' + esc(l.masa) + ')' : ''}`).join('; ')}` : 'Sin limitaciones a menos de 1 km',
       `Coordenadas: ${r.coordenadas.lat}, ${r.coordenadas.lng} · UTM 29N X ${fmtN(r.coordenadas.x_utm29)} Y ${fmtN(r.coordenadas.y_utm29)}`]);
@@ -345,7 +358,7 @@ function answer(name, input, r, focus) {
       `Pendiente máxima: <b>${fmtN(Math.abs(r.pendiente_max_pct), 1)} %</b> en el PK ${esc(r.en_pk)}`,
       r.tramos_sobre_umbral.length ? `${pl(r.tramos_sobre_umbral.length, 'tramo')} por encima del ${fmtN(input.umbral_pendiente || 7)} %: ${r.tramos_sobre_umbral.slice(0, 6).map(s => `${esc(s.pk)} (${fmtN(s.pendiente_pct, 1)} %)`).join(', ')}${r.tramos_sobre_umbral.length > 6 ? '…' : ''}` : `Ningún tramo supera el ${fmtN(input.umbral_pendiente || 7)} %`]) +
       `<p class="ai-more">El gráfico está abajo. Cotas: ${esc(r.fuente || '')}${r.preciso ? '.' : '. Solo orientativo, no sirve como dato de proyecto.'}</p>`;
-    case 'abrir_herramienta': return `<p>He abierto <b>${{ planos: 'la serie de planos', perfil: 'el perfil longitudinal', medicion: 'la medición' }[r.abierta]}</b> de la ${b(r.matricula)} (${esc(r.tramo === 'completa' ? 'completa' : 'PK ' + r.tramo)}${r.escala ? `, escala 1:${fmtN(r.escala)}` : ''}). Ajusta las opciones en el panel.</p>`;
+    case 'abrir_herramienta': return `<p>He abierto <b>${{ planos: 'la serie de planos', perfil: 'el perfil longitudinal', medicion: 'la medición', anchos: 'los anchos y las secciones' }[r.abierta]}</b> de la ${b(r.matricula)} (${esc(r.tramo === 'completa' ? 'completa' : 'PK ' + r.tramo)}${r.escala ? `, escala 1:${fmtN(r.escala)}` : ''}). Ajusta las opciones en el panel.</p>`;
     case 'listar_limitaciones': return r.total ? `<p>${pl(r.total, 'limitación', 'limitaciones')}${input.matricula ? ' en la ' + esc(normMat(input.matricula)) : ' en la red provincial'}:</p>` +
       ul(r.limitaciones.slice(0, 15).map(l => `${b(l.matricula)} PK ${esc(l.pk)}: ${esc(l.motivo || 'limitación')}${l.ubicacion ? ' (' + esc(l.ubicacion) + ')' : ''}${[l.masa && 'masa ' + l.masa, l.anchura && 'anchura ' + l.anchura, l.altura && 'altura ' + l.altura].filter(Boolean).map(x => ' · <b>' + esc(x) + '</b>').join('')}`)) + more(r.total, 15)
       : `<p>No hay limitaciones${input.matricula ? ' en la ' + esc(normMat(input.matricula)) : ''} en el inventario.</p>`;
@@ -441,6 +454,7 @@ function parse(text) {
   if (has(q, /perfil|pendiente|desnivel|\bcotas?\b|rampa|altimetr/) && mat) return R('perfil_longitudinal', { matricula: mat, ...range, ...(e.cmp && has(q, /%|por ciento|pendiente/) ? { umbral_pendiente: e.cmp.v } : {}) });
   if (has(q, /\bplanos?\b|imprim|serie de planos|\bpdf\b/) && mat) return R('abrir_herramienta', { herramienta: 'planos', matricula: mat, ...range, ...(e.escala ? { escala: e.escala } : {}) });
   if (has(q, /medicion|mediciones|presupuest|\bmedir\b/) && mat) return R('abrir_herramienta', { herramienta: 'medicion', matricula: mat, ...range });
+  if (has(q, /seccion(es)? (transversal|tipo)|\bsecciones\b|\bcuneta|\btalud|\bbombeo|\bperalte|\bberma/) && mat) return R('abrir_herramienta', { herramienta: 'anchos', matricula: mat, ...range });
   // rankings
   const topN = (q.match(/\b(\d{1,2}) (carreteras|primeras|mas|mayores|menores)/) || [])[1];
   const N = topN ? { n: +topN } : {};
@@ -529,7 +543,7 @@ const NANO_SCHEMA = { type: 'object', required: ['funcion'], properties: {
   agrupar_por: { type: 'string', enum: ['total', 'zona', 'pavimento', 'anchura', 'intervalo_imd', 'categoria_pesados', 'municipio'] },
   criterio: { type: 'string', enum: ['longitud', 'imd', 'pesados'] }, orden: { type: 'string', enum: ['mayor', 'menor'] }, n: { type: 'number' },
   tema: { type: 'string', enum: Object.keys(D.STYLE) }, id: { type: 'string', enum: D.WMS_ALL.map(w => w.id) }, activar: { type: 'boolean' },
-  herramienta: { type: 'string', enum: ['planos', 'perfil', 'medicion'] }, escala: { type: 'number' }, enfoque: { type: 'string', enum: ['general', 'longitud', 'recorrido', 'trafico', 'anchura', 'pavimento', 'limitaciones', 'aforos'] } } };
+  herramienta: { type: 'string', enum: ['planos', 'perfil', 'medicion', 'anchos'] }, escala: { type: 'number' }, enfoque: { type: 'string', enum: ['general', 'longitud', 'recorrido', 'trafico', 'anchura', 'pavimento', 'limitaciones', 'aforos'] } } };
 const NANO_SYS = `Ayudas a consultar la red de carreteras provinciales de Huelva. En cada turno eliges el SIGUIENTE paso: una función del visor o "responder" cuando ya tengas los datos. Contesta solo con JSON.
 Funciones:
 - buscar {texto}: carretera, camino, municipio o núcleo por nombre.
@@ -775,7 +789,7 @@ async function ask(text) {
   cur.html = '<p class="ai-wait"><span class="spin"></span> Consultando…</p>'; redraw();
   const t0 = performance.now();
   try {
-    await D.ready(); await Promise.all(['anchura', 'pavimento', 'trafico', 'limitaciones', 'aforos', 'municipios', 'nucleos', 'caminos', 'otras_redes'].map(n => load(n).catch(() => null)));
+    await D.ready(); await Promise.all(['anchura', 'pavimento', 'trafico', 'limitaciones', 'aforos', 'municipios', 'nucleos', 'caminos', 'otras_redes', 'anchos_pnoa_det'].map(n => load(n).catch(() => null)));
     const en = engine();
     if (en === 'claude') return await askClaude(text, cur);
     let p = followUp(parse(text), text);
