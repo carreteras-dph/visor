@@ -36,7 +36,7 @@ function load(name) {
   if (DATA[name]) return Promise.resolve(DATA[name]);
   if (!pending[name]) {
     busy(1);
-    pending[name] = fetch('data/' + name + '.json')
+    pending[name] = fetch('data/' + name + '.json', { cache: 'no-cache' }) // pregunta siempre si hay versión nueva
       .then(r => { if (!r.ok) throw new Error(name + ': HTTP ' + r.status); return r.json(); })
       .then(j => (name === 'anchos_pnoa_det' || name === 'anchos_pnoa' ? CORR.patch(name, j) : j))
       .then(j => (DATA[name] = j))

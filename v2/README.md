@@ -9,6 +9,8 @@ El visor quedará en `https://carreteras-dph.github.io/visor/v2/`. El visor anti
 Cuando quieras que v2 sea el principal, mueve el contenido de `v2/` a la raíz.
 Los enlaces antiguos (`#9/37.5050/-6.8224`) siguen valiendo.
 
+Si cambias algún `.js` o `.css`, sube también el número de `?v=` en `index.html`: así los navegadores no mezclan versiones.
+
 ## Actualizar los datos
 
 Cuando vuelvas a exportar las capas desde QGIS con qgis2web (carpeta `data/*.js`), regenera los datos ligeros:

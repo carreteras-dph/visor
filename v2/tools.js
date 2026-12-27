@@ -669,7 +669,7 @@ const OCREF = { f: 'data/oc4_2026.json', n: 'OC 4/2026', full: 'Orden Circular 4
 let OC = null, OCMAP = null;
 async function loadOC() {
   if (OC) return OC;
-  const r = await fetch(OCREF.f); OC = await r.json();
+  const r = await fetch(OCREF.f, { cache: 'no-cache' }); OC = await r.json();
   OCMAP = new Map(OC.items.map(x => [x.c, x])); return OC;
 }
 const BASE_CAT = [
@@ -984,7 +984,7 @@ function printMedicion(r) {
 const secCache = {};
 async function loadSecciones(mat) {
   if (mat in secCache) return secCache[mat];
-  try { const r = await fetch('data/secciones/' + encodeURIComponent(mat) + '.json'); secCache[mat] = r.ok ? await D.CORR.sec(await r.json()) : null; }
+  try { const r = await fetch('data/secciones/' + encodeURIComponent(mat) + '.json', { cache: 'no-cache' }); secCache[mat] = r.ok ? await D.CORR.sec(await r.json()) : null; }
   catch { secCache[mat] = null; }
   return secCache[mat];
 }
