@@ -103,6 +103,7 @@ function measure(x, k) {
 document.addEventListener('click', e => { const a = e.target.closest('[data-review]'); if (a) { e.preventDefault(); open(a.dataset.review || null, +a.dataset.pk || 0); } });
 // al cerrar el panel o abrir otra cosa en él, vuelve el mapa que había
 $('#panel-close').addEventListener('click', close);
+addEventListener('pagehide', close); // si se cierra la pestaña a medias, no se queda la ortofoto como mapa base
 new MutationObserver(() => { if (prev && !document.getElementById('rv-root')) close(); }).observe($('#panel-body'), { childList: true });
 window.DPH_REVISION = { open, build };
 })();
