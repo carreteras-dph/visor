@@ -251,8 +251,33 @@ async function elevationsIGN(points, len) {
   IGN_DIAG.msg = ''; IGN_DIAG.url = '';
   return { z: out, src: IGN_NAME[r], precise: true };
 }
-/** Perfil del terreno a lo largo del eje: MDT del IGN y, si no responde, Terrarium. */
+/** Cotas LiDAR del eje (nube de puntos PNOA 2020-21, clase suelo), tomadas de las secciones ya calculadas cada 20 m. */
+async function profileLidar(mat, a, b) {
+  const sec = await loadSecciones(mat); if (!sec) return null;
+  const zAx = q => { for (let i = 1; i < q.x.length; i++) if (q.x[i] >= 0) return q.z[i - 1] + (q.z[i] - q.z[i - 1]) * (0 - q.x[i - 1]) / ((q.x[i] - q.x[i - 1]) || 1); return null; };
+  const s = sec.s.filter(q => q.pk >= a - 0.5 && q.pk <= b + 0.5), li = s.filter(q => q.src !== 'mdt'), L0 = b - a;
+  if (li.length < 3 || li.length * 20 < L0 * 0.4) return null;
+  // cada hueco > 40 m sin LiDAR se completa con el MDT05 (si responde), encajado en sus extremos
+  const pts = li.map(q => ({ pk: q.pk, lat: q.ll[0], lng: q.ll[1], z: zAx(q), l: 1 })), gaps = [];
+  const bound = [{ pk: a - 0.01 }, ...pts, { pk: b + 0.01 }];
+  for (let i = 1; i < bound.length; i++) if (bound[i].pk - bound[i - 1].pk > 40) gaps.push([bound[i - 1], bound[i]]);
+  let add = [], fail = 0;
+  if (gaps.length) {
+    const q = gaps.flatMap(([u, v], g) => axisSamples(mat, Math.max(a, u.pk), Math.min(b, v.pk), 20).map(p => ({ ...p, g })));
+    try {
+      const m = await elevationsIGN(q, 1); q.forEach((p, i) => (p.z = m.z[i]));
+      gaps.forEach(([u, v], g) => { const h = q.filter(p => p.g === g && p.z != null); if (!h.length) return;
+        const du = u.z != null ? u.z - h[0].z : null, dv = v.z != null ? v.z - h[h.length - 1].z : null, d0 = du ?? dv ?? 0, d1 = dv ?? du ?? 0;
+        h.forEach(p => { const t = (p.pk - h[0].pk) / ((h[h.length - 1].pk - h[0].pk) || 1); if (p.pk > u.pk + 5 && p.pk < v.pk - 5) add.push({ pk: p.pk, lat: p.lat, lng: p.lng, z: p.z + d0 + (d1 - d0) * t }); }); });
+    } catch { fail = gaps.length; }
+  }
+  const out = pts.concat(add).sort((x, y) => x.pk - y.pk), pc = Math.min(100, li.length * 20 / L0 * 100);
+  out.src = `Nube de puntos PNOA-LiDAR 2020-21 (suelo), una cota cada 20 m en el ${fmtN(pc, 0)} % del tramo` + (add.length ? '; huecos con el MDT05 del IGN' : '') + (fail ? `; ${fail} hueco${fail > 1 ? 's' : ''} sin dato (línea recta)` : '');
+  out.precise = true; return out;
+}
+/** Perfil del terreno a lo largo del eje: LiDAR; si no hay, MDT del IGN y, si no responde, Terrarium. */
 async function profileData(mat, a, b) {
+  const li = await profileLidar(mat, a, b).catch(() => null); if (li && li.length > 2) return li;
   const len = b - a, step = len > 20000 ? 50 : len > 5000 ? 25 : 10;
   const pts = axisSamples(mat, a, b, step);
   let r = null;
@@ -304,7 +329,7 @@ async function openProfile(mat, a, b) {
     <span class="prof-sp"></span>
     <button class="btn" id="pf-csv">CSV</button><button class="btn" id="pf-plan">A los planos</button>
     <button class="icon-btn" id="pf-close" aria-label="Cerrar perfil"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
-    <div id="pf-info" class="prof-info"><span class="spin"></span> Descargando el terreno (MDT05 del IGN)…</div><div id="pf-chart" class="prof-chart"></div>`;
+    <div id="pf-info" class="prof-info"><span class="spin"></span> Preparando las cotas (LiDAR y MDT del IGN)…</div><div id="pf-chart" class="prof-chart"></div>`;
   $('#pf-close').onclick = closeProfile;
   $('#pf-go').onclick = () => openProfile($('#pf-mat').value, parsePK($('#pf-a').value), parsePK($('#pf-b').value));
   $('#pf-mat').onchange = () => openProfile($('#pf-mat').value);
@@ -720,10 +745,11 @@ const WIDTHS = Object.assign({ '<5': 4.5, '5-7': 6.0, '>7': 7.5, 'sin dato': 6.0
 /* Catálogo de partidas: Base de precios de apoyo de la DGC, Orden Circular 4/2023 (Anexo 5), extraída del PDF oficial
  * a data/oc4_2023.json (1.760 precios, julio de 2023, con un 6 % de costes indirectos incluido).
  * Fórmulas de medición con: L (m de tramo), S (m² de calzada), MBC (t de mezcla bituminosa de las partidas marcadas) y PEM. */
+const OCREF = { f: 'data/oc4_2023.json', n: 'OC 4/2023', full: 'Orden Circular 4/2023', fecha: 'julio de 2023', aviso: 'La OC 4/2023 está derogada por la OC 4/2026, de 10 de diciembre. Estos precios todavía son los de 2023: revísalos antes de usarlos en un documento oficial.' };
 let OC = null, OCMAP = null;
 async function loadOC() {
   if (OC) return OC;
-  const r = await fetch('data/oc4_2023.json'); OC = await r.json();
+  const r = await fetch(OCREF.f); OC = await r.json();
   OCMAP = new Map(OC.items.map(x => [x.c, x])); return OC;
 }
 const BASE_CAT = [
@@ -742,7 +768,7 @@ let CAT = LS.get('dph-cat-oc', null) || BASE_CAT.map(x => ({ ...x }));
 let COEF = LS.get('dph-coef', 1);
 const GG = 13, BI = 6, IVA = 21;
 let medState = null;
-const info = x => x.own ? { u: x.u, d: x.d, l: x.d, p: x.p || 0 } : (OCMAP && OCMAP.get(x.c)) || { u: '?', d: 'Partida no encontrada en la OC 4/2023', l: '', p: 0 };
+const info = x => x.own ? { u: x.u, d: x.d, l: x.d, p: x.p || 0 } : (OCMAP && OCMAP.get(x.c)) || { u: '?', d: 'Partida no encontrada en la ' + OCREF.n, l: '', p: 0 };
 /* descripción de la OC en minúsculas, respetando designaciones (AC16, C60B3, MBC, N2…) */
 const ACR = /^(MBC|ADH|CUR|IMP|TER|MIC|PMB|NFS|SPM|BBTM|PA|AC|RW|PVC|PCI|PMV|LED|TRG|SURF|BIN|MAM|UNE|RA[123]|H|S|D|G|I|II|III|IV|PK|PEM)$/;
 const niceD = t => String(t).split(/(\s+)/).map((w, i) => /\d/.test(w) || ACR.test(w.replace(/[,.;:()]/g, '')) ? w : i === 0 ? w.charAt(0) + w.slice(1).toLowerCase() : w.toLowerCase()).join('');
@@ -750,7 +776,7 @@ const priceOf = x => x.pctPem ? null : x.pOver != null ? x.pOver : Math.round(in
 
 async function openMedicion(mat, a, b) {
   await D.ready(); await Promise.all(['anchura', 'pavimento', 'trafico', 'limitaciones', 'anchos_pnoa_det'].map(n => load(n).catch(() => null)));
-  try { await loadOC(); } catch { toast('No se pudo cargar la base de precios de la OC 4/2023'); }
+  try { await loadOC(); } catch { toast('No se pudo cargar la base de precios de la ' + OCREF.n); }
   mat = mat || mats()[0];
   const end = roadEnd(mat);
   if (a == null || isNaN(a)) a = 0;
@@ -765,7 +791,7 @@ function medCompute() {
   const anch = breakdown('anchura', 'v', mat, a, b), pav = breakdown('pavimento', 'v', mat, a, b);
   const known = Object.values(anch).reduce((s, v) => s + v, 0);
   if (Lm - known > 1) anch['sin dato'] = (anch['sin dato'] || 0) + (Lm - known);
-  const pn = wmode === 'pnoa' ? pnoaSurface(mat, a, b) : null;
+  const pn = wmode === 'pnoa' || wmode === 'cal' ? pnoaSurface(mat, a, b, wmode === 'cal' ? 2 : 3) : null;
   const S = wmode === 'fix' ? Lm * wfix : pn ? pn.S : Object.entries(anch).reduce((s, [k, m]) => s + m * (WIDTHS[k] ?? 6), 0);
   const ctx = { L: Lm, S, MBC: 0, PEM: 0 };
   const mk = x => { const nf = info(x); return { ...x, u: nf.u, d: nf.d, l: nf.l, p: priceOf(x) }; };
@@ -780,20 +806,21 @@ function medCompute() {
   const pem = rows.reduce((s2, r) => s2 + r.med * r.p, 0);
   return { Lm, S, wm: S / (Lm || 1), anch, pav, rows, pem, gg: pem * GG / 100, bi: pem * BI / 100, mbc: ctx.MBC, pn };
 }
-/** Superficie con el ancho de asfalto medido sobre el PNOA; donde no hay medida, el ancho del inventario. */
-function pnoaSurface(mat, a, b) {
+/** Superficie con el ancho medido sobre el PNOA (k = 3 asfalto, 2 calzada); donde no hay medida, el ancho del inventario. */
+function pnoaSurface(mat, a, b, k = 3) {
   const det = DATA.anchos_pnoa_det, r = det && det.r[mat];
-  let S = 0, meas = 0, est = 0, done = 0;
+  let S = 0, meas = 0, est = 0, done = 0, dud = 0;
   const invW = pk => { const f = segAt('anchura', mat, pk); return WIDTHS[f ? f.properties.v : 'sin dato'] ?? 6; };
   for (const t of r || []) {
     const lo = Math.max(a, t[0]), hi = Math.min(b, t[1]); if (hi <= lo) continue;
-    if (t[3] != null) { S += (hi - lo) * t[3]; if (!t[5] || t[5][1] === '-') meas += hi - lo; else est += hi - lo; } else S += (hi - lo) * invW((lo + hi) / 2);
+    if (t[6]) dud += hi - lo;
+    if (t[k] != null) { S += (hi - lo) * t[k]; if (!t[5] || t[5][k - 2] === '-') meas += hi - lo; else est += hi - lo; } else S += (hi - lo) * invW((lo + hi) / 2);
     done += hi - lo;
   }
   // tramos fuera de los datos medidos
   const rest = Math.max(0, (b - a) - done);
   if (rest > 0.5) S += rest * invW((a + b) / 2);
-  return { S, pct: (b - a) ? meas / (b - a) * 100 : 0, pctE: (b - a) ? est / (b - a) * 100 : 0 };
+  return { S, pct: (b - a) ? meas / (b - a) * 100 : 0, pctE: (b - a) ? est / (b - a) * 100 : 0, dud };
 }
 function evalQ(x, ctx) {
   if (x.q === 'man') return +x.man || 0;
@@ -802,13 +829,92 @@ function evalQ(x, ctx) {
   const f = x.q.replace(/[^LSPEMBCcespdnot0-9.*/+\-() ]/g, '');
   try { return Function('L', 'S', 'MBC', 'PEM', 'esp', 'dens', 'dot', 'pct', 'n', `return (${f});`)(v.L, v.S, v.MBC, v.PEM, v.esp, v.dens, v.dot, v.pct, v.n) || 0; } catch { return 0; }
 }
+/** Ancho con el que se calcula el presupuesto, tramo a tramo: [{ a, b, w, src, t }]. src: m medido, e estimado, i inventario, f fijo. */
+function widthRuns(st) {
+  const det = DATA.anchos_pnoa_det, rows = (det && det.r[st.mat]) || [], k = st.wmode === 'cal' ? 2 : 3, out = [];
+  const invW = pk => { const f = segAt('anchura', st.mat, pk); return WIDTHS[f ? f.properties.v : 'sin dato'] ?? 6; };
+  for (const part of axisParts(st.mat, st.a, st.b)) {
+    for (let p = part.a; p < part.b - 0.01;) {
+      const t = rows.find(q => p >= q[0] - 0.01 && p < q[1] - 0.01);
+      const e = Math.min(part.b, t ? t[1] : (Math.floor(p / 25 + 0.001) + 1) * 25), mid = (p + e) / 2;
+      let w, src;
+      if (st.wmode === 'fix') { w = st.wfix; src = 'f'; }
+      else if (st.wmode !== 'inv' && t && t[k] != null) { w = t[k]; src = !t[5] || t[5][k - 2] === '-' ? 'm' : 'e'; }
+      else { w = invW(mid); src = 'i'; }
+      out.push({ a: p, b: e, w, src, t }); p = e;
+    }
+  }
+  return out;
+}
+const RUN_COL = { m: '#1f6feb', e: '#74a9f7', i: '#adb5bd', f: '#1f6feb' }, RUN_TXT = { m: 'medido', e: 'estimado', i: 'según inventario', f: 'ancho fijo' };
+/** Planta desarrollada: la superficie del presupuesto dibujada a lo largo del tramo (ancho exagerado). */
+function plantaSvg(st, runs, marks) {
+  const W = 540, H = 150, ml = 30, mr = 8, mt = 16, mb = 22, iw = W - ml - mr, ih = H - mt - mb;
+  const wmax = Math.max(8, ...runs.map(r => Math.max(r.w, r.t && r.t[3] || 0))) + 0.5, X = pk => ml + (pk - st.a) / ((st.b - st.a) || 1) * iw, c = mt + ih / 2, k = ih / 2 / (wmax / 2);
+  const rect = r => `<rect x="${X(r.a).toFixed(1)}" width="${Math.max(0.4, X(r.b) - X(r.a) + 0.25).toFixed(1)}" y="${(c - r.w / 2 * k).toFixed(1)}" height="${(r.w * k).toFixed(1)}" fill="${RUN_COL[r.src]}" fill-opacity=".45" stroke="none"/>`;
+  const edge = (i, col) => [-1, 1].map(s => { let d = '', pen = null; for (const r of runs) { const v = r.t && r.t[i]; if (v == null) { pen = null; continue; } const y = (c + s * v / 2 * k).toFixed(1); d += (pen === r.a ? 'L' : 'M') + X(r.a).toFixed(1) + ',' + y + 'L' + X(r.b).toFixed(1) + ',' + y; pen = r.b; } return `<path d="${d}" fill="none" stroke="${col}" stroke-width="1.3"/>`; }).join('');
+  const dud = runs.filter(r => r.t && r.t[6]).map(r => `<rect x="${X(r.a).toFixed(1)}" width="${Math.max(1.5, X(r.b) - X(r.a)).toFixed(1)}" y="${mt}" height="${ih}" fill="none" stroke="#e03131" stroke-dasharray="3 2"/>`).join('');
+  const step = niceStep((st.b - st.a) / 4, st.b - st.a >= 400), xt = [];
+  for (let p = Math.ceil(st.a / step) * step; p <= st.b; p += step) xt.push(`<text x="${X(p).toFixed(1)}" y="${H - 7}" text-anchor="${X(p) > W - 28 ? 'end' : 'middle'}">${fmtPK(p)}</text>`);
+  const yt = []; for (let v = 0; v <= wmax / 2; v += 2) (v ? [-v, v] : [0]).forEach(q => yt.push(`<line x1="${ml}" x2="${W - mr}" y1="${c + q * k}" y2="${c + q * k}" stroke="${q ? '#eef0f2' : '#868e96'}" ${q ? '' : 'stroke-dasharray="6 3 1 3" stroke-width=".7"'}/><text x="${ml - 4}" y="${c + q * k + 3}" text-anchor="end">${Math.abs(q)}</text>`));
+  return `<svg id="md-planta" viewBox="0 0 ${W} ${H}" class="an-chart" role="img" aria-label="Planta del tramo con la superficie del presupuesto">
+    ${yt.join('')}${runs.map(rect).join('')}${edge(3, '#e67700')}${edge(2, '#0b7285')}${dud}${xt.join('')}
+    ${(marks || []).map(m => ({ pk: m.q.pk, n: m.n })).map(m => `<line x1="${X(m.pk)}" x2="${X(m.pk)}" y1="${mt}" y2="${mt + ih}" stroke="#d6336c" stroke-width="1.3"/><circle cx="${X(m.pk)}" cy="${mt - 7}" r="7" fill="#d6336c" stroke="none"/><text x="${X(m.pk)}" y="${mt - 3.6}" text-anchor="middle" style="fill:#fff;font-weight:700">${m.n}</text>`).join('')}
+    <rect data-iw="1" x="${ml}" y="${mt}" width="${iw}" height="${ih}" fill="transparent" stroke="none" style="cursor:crosshair"/></svg>`;
+}
+/** Sección a escala con el ancho que entra en el presupuesto rellenado. Misma escala horizontal en todas, para compararlas. */
+function medSecSvg(q, w) {
+  const W = 250, H = 128, half = Math.max(7, w / 2 + 1.5, (q.asf || 0) / 2 + 1.5), s = (W - 12) / (2 * half), base = 66;
+  const oc = q.a1 != null && q.a2 != null ? (q.a1 + q.a2) / 2 : q.c1 != null && q.c2 != null ? (q.c1 + q.c2) / 2 : 0;
+  const xs = q.x.map(v => v - oc), zAt = o => { for (let i = 1; i < xs.length; i++) if (xs[i] >= o) { const t = (o - xs[i - 1]) / ((xs[i] - xs[i - 1]) || 1); return q.z[i - 1] + (q.z[i] - q.z[i - 1]) * t; } return q.z[q.z.length - 1]; };
+  const z0 = zAt(0), X = o => W / 2 + o * s, Y = z => Math.max(44, Math.min(H - 14, base - (z - z0) * s));
+  const line = (a, b, d = 0) => [a, ...xs.filter(o => o > a && o < b), b].map(o => X(o).toFixed(1) + ',' + (Y(zAt(o)) + d).toFixed(1));
+  const T = line(-half, half), A = line(-w / 2, w / 2), B = line(-w / 2, w / 2, 8).reverse();
+  const dim = (a, b, y, col, txt) => `<path d="M${X(a)},${y - 3}v6M${X(b)},${y - 3}v6M${X(a)},${y}H${X(b)}" stroke="${col}" stroke-width="1.4" fill="none"/><text x="${X((a + b) / 2)}" y="${y - 3}" text-anchor="middle" style="fill:${col};font-weight:600">${txt}</text>`;
+  const side = (e1, e2, v) => e1 != null && e2 != null && Math.abs(e2 - e1 - v) < 0.6 ? [e1 - oc, e2 - oc] : [-v / 2, v / 2];
+  return `<svg viewBox="0 0 ${W} ${H}" class="an-chart" role="img" aria-label="Sección en el PK ${fmtPK(q.pk)}">
+    <polygon points="${T.join(' ')} ${W},${H} 0,${H}" fill="#f3ece6" stroke="none"/><polygon points="${A.join(' ')} ${B.join(' ')}" fill="#1f6feb" fill-opacity=".75" stroke="none"/>
+    <polyline points="${T.join(' ')}" fill="none" stroke="#5c3d2e" stroke-width="1.3"/>
+    ${q.asf != null ? dim(...side(q.a1, q.a2, q.asf), 13, '#c05f00', 'asfalto ' + fmtN(q.asf, 2)) : ''}${q.cal != null ? dim(...side(q.c1, q.c2, q.cal), 31, '#0b7285', 'calzada ' + fmtN(q.cal, 2)) : ''}
+    <text x="${W / 2}" y="${H - 3}" text-anchor="middle" style="fill:#1f6feb;font-weight:700">se aplica ${fmtN(w, 2)} m</text></svg>`;
+}
+/** Secciones representativas del tramo: la más estrecha, la típica, la más ancha y la elegida. */
+function pickSecs(st, runs, sec) {
+  const inR = sec ? sec.s.filter(q => q.pk >= st.a - 0.5 && q.pk <= st.b + 0.5 && (q.asf != null || q.cal != null)) : [];
+  if (!inR.length) return [];
+  const v = q => q.asf ?? q.cal, good = inR.filter(q => !q.du && q.asf != null), L0 = (good.length ? good : inR).slice().sort((x, y) => v(x) - v(y));
+  const out = [], add = (q, l) => { if (!q) return; const o = out.find(x => x.q === q); o ? (o.l += ' · ' + l.toLowerCase()) : out.push({ q, l }); };
+  add(L0[0], 'Más estrecha'); add(L0[Math.floor(L0.length / 2)], 'Típica'); add(L0[L0.length - 1], 'Más ancha');
+  if (st.spk != null) add(inR.reduce((m, q) => (Math.abs(q.pk - st.spk) < Math.abs(m.pk - st.spk) ? q : m)), 'Elegida');
+  out.sort((x, y) => x.q.pk - y.q.pk);
+  return out.map((o, i) => ({ ...o, n: i + 1, w: (runs.find(r => o.q.pk >= r.a && o.q.pk <= r.b) || { w: st.wfix }).w }));
+}
+/** Superficie del presupuesto en el mapa, con su ancho real. */
+function drawArea(st, runs) {
+  const polys = { m: [], e: [], i: [], f: [] };
+  for (const r of runs) {
+    const L0 = [], R0 = [], n = Math.max(1, Math.ceil((r.b - r.a) / 12.5)), P = [];
+    for (let i = 0; i <= n; i++) { const ll = axisPoint(st.mat, r.a + (r.b - r.a) * i / n); if (ll) P.push(UTM.fwd(ll.lat, ll.lng, 29)); }
+    if (P.length < 2) continue;
+    P.forEach((p, i) => { const u = P[Math.max(0, i - 1)], v = P[Math.min(P.length - 1, i + 1)], l = Math.hypot(v.x - u.x, v.y - u.y) || 1, nx = -(v.y - u.y) / l * r.w / 2, ny = (v.x - u.x) / l * r.w / 2;
+      const A = UTM.inv(p.x + nx, p.y + ny, 29), B = UTM.inv(p.x - nx, p.y - ny, 29); L0.push([A.lat, A.lng]); R0.push([B.lat, B.lng]); });
+    polys[r.src].push([L0.concat(R0.reverse())]);
+  }
+  for (const k in polys) if (polys[k].length) L.polygon(polys[k], { stroke: false, fillColor: k === 'i' ? '#868e96' : RUN_COL[k], fillOpacity: 0.6, interactive: false }).addTo(medLayer);
+}
 function renderMedicion(zoom) {
-  const st = medState, r = medCompute(), tot = r.pem + r.gg + r.bi, iva = tot * IVA / 100;
+  const st = medState, r = medCompute(), runs = widthRuns(st), sec = secCache[st.mat], cards = pickSecs(st, runs, sec);
+  r.runs = runs; r.cards = cards;
+  if (!(st.mat in secCache)) loadSecciones(st.mat).then(() => { if (medState === st && document.getElementById('md-secs')) renderMedicion(); });
+  const tot = r.pem + r.gg + r.bi, iva = tot * IVA / 100;
   medLayer.clearLayers();
-  axisParts(st.mat, st.a, st.b).forEach(p => L.polyline(p.coords.map(c => [c[1], c[0]]), { color: 'rgba(31,111,235,.45)', weight: 16, interactive: false }).addTo(medLayer));
+  axisParts(st.mat, st.a, st.b).forEach(p => L.polyline(p.coords.map(c => [c[1], c[0]]), { color: 'rgba(31,111,235,.28)', weight: 14, interactive: false }).addTo(medLayer));
+  drawArea(st, runs);
+  cards.forEach(c => { const ll = axisPoint(st.mat, c.q.pk); if (ll) L.marker(ll, { interactive: false, icon: L.divIcon({ className: 'lbl-ico', iconSize: [0, 0], html: `<span class="med-n">${c.n}</span>` }) }).addTo(medLayer); });
   if (zoom) { const bb = L.latLngBounds(axisParts(st.mat, st.a, st.b).flatMap(p => p.coords.map(c => [c[1], c[0]])));
     bb.isValid() && map.fitBounds(bb, D.isMobile() ? { padding: [30, 30] } : { paddingTopLeft: [600, 80], paddingBottomRight: [80, 40] }); }
   [[st.a, 'Inicio'], [st.b, 'Fin']].forEach(([pk, t]) => { const ll = axisPoint(st.mat, pk); if (ll) L.marker(ll, { interactive: false, icon: L.divIcon({ className: 'lbl-ico', iconSize: [0, 0], html: `<span class="med-pk">${t} · PK ${fmtPK(pk)}</span>` }) }).addTo(medLayer); });
+  const pnT = r.pn ? ` <span class="muted">(medida en el ${fmtN(r.pn.pct, 0)} % del tramo${r.pn.pctE >= 0.5 ? `, estimada en el ${fmtN(r.pn.pctE, 0)} %` : ''}; el resto, según inventario)</span>` : '';
   const bar = (obj, cls) => Object.entries(obj).sort((x, y) => y[1] - x[1]).map(([k, m]) => {
     const it = cls && CLS[cls].items.find(i => i.v === k);
     return `<div class="lg"><span class="sw" style="background:${it ? it.c : '#c3c8ce'};height:8px"></span>${esc(it ? it.l + (it.d ? ' · ' + it.d : '') : k)}<span class="v">${fmtN(m)} m</span></div>`; }).join('');
@@ -820,9 +926,18 @@ function renderMedicion(zoom) {
     </form>
     <div class="kpis"><div class="kpi"><small>Longitud</small><b>${fmtN(r.Lm)} m</b></div><div class="kpi"><small>Anchura media</small><b>${fmtN(r.wm, 2)} m</b></div><div class="kpi"><small>Superficie</small><b>${fmtN(r.S)} m²</b></div></div>
     <div class="sec"><h4>Anchura de cálculo</h4>
-      ${DATA.anchos_pnoa_det ? `<label class="ov"><input type="radio" name="md-w" value="pnoa" ${st.wmode === 'pnoa' ? 'checked' : ''}><span>Asfalto medido en la ortofoto PNOA, tramo a tramo${r.pn ? ` <span class="muted">(medido en el ${fmtN(r.pn.pct, 0)} % del tramo${r.pn.pctE >= 0.5 ? `, estimado en el ${fmtN(r.pn.pctE, 0)} %` : ''}; el resto, según inventario)</span>` : ''}</span></label>` : ''}
+      ${DATA.anchos_pnoa_det ? `<label class="ov"><input type="radio" name="md-w" value="pnoa" ${st.wmode === 'pnoa' ? 'checked' : ''}><span>Asfalto medido en la ortofoto PNOA, tramo a tramo${r.pn && st.wmode === 'pnoa' ? ` <span class="muted">(medido en el ${fmtN(r.pn.pct, 0)} % del tramo${r.pn.pctE >= 0.5 ? `, estimado en el ${fmtN(r.pn.pctE, 0)} %` : ''}; el resto, según inventario)</span>` : ''}</span></label>
+      <label class="ov"><input type="radio" name="md-w" value="cal" ${st.wmode === 'cal' ? 'checked' : ''}><span>Solo la calzada entre líneas de borde, tramo a tramo${r.pn && st.wmode === 'cal' ? pnT : ''}</span></label>` : ''}
       <label class="ov"><input type="radio" name="md-w" value="inv" ${st.wmode === 'inv' ? 'checked' : ''}><span>Según inventario: &lt;5 m → <input class="mini" data-w="<5" value="${WIDTHS['<5']}">, 5–7 → <input class="mini" data-w="5-7" value="${WIDTHS['5-7']}">, &gt;7 → <input class="mini" data-w=">7" value="${WIDTHS['>7']}"> m</span></label>
-      <label class="ov"><input type="radio" name="md-w" value="fix" ${st.wmode === 'fix' ? 'checked' : ''}><span>Anchura fija medida: <input class="mini" id="md-wfix" value="${st.wfix}"> m</span></label></div>
+      <label class="ov"><input type="radio" name="md-w" value="fix" ${st.wmode === 'fix' ? 'checked' : ''}><span>Anchura fija medida: <input class="mini" id="md-wfix" value="${String(st.wfix).replace('.', ',')}"> m</span></label></div>
+    <div class="sec" id="md-secs"><h4>Superficie a la que se aplica</h4>
+      ${plantaSvg(st, runs, cards)}
+      <div class="lg-inline">${[...new Set(runs.map(x => x.src))].map(k => `<span><i style="background:${RUN_COL[k]};height:9px;opacity:.6"></i>Se aplica (${RUN_TXT[k]})</span>`).join('')}<span><i style="background:#e67700"></i>Borde del asfalto</span><span><i style="background:#0b7285"></i>Línea de borde de calzada</span></div>
+      ${r.pn && r.pn.dud ? `<p class="md-warn">${fmtN(r.pn.dud)} m del tramo tienen un ancho dudoso (recuadros rojos): el asfalto supera a la calzada en más de 3 m. Compruébalos en la ortofoto o usa un ancho fijo.</p>` : ''}
+      ${cards.length ? `<div class="md-cards">${cards.map(c => `<div class="md-card"><b>${c.n} · ${esc(c.l)}</b><small>PK ${fmtPK(c.q.pk)}${c.q.du ? ' · ancho dudoso' : ''}</small>${medSecSvg(c.q, c.w)}
+          <div class="md-use">${c.q.asf != null ? `<button type="button" class="btn" data-usew="${c.q.asf}">Fijar asfalto ${fmtN(c.q.asf, 2)} m</button>` : ''}${c.q.cal != null ? `<button type="button" class="btn" data-usew="${c.q.cal}">Fijar calzada ${fmtN(c.q.cal, 2)} m</button>` : ''}</div></div>`).join('')}</div>
+        <p class="muted" style="font-size:12px;margin:4px 0 0">Pulsa en la planta para ver la sección de ese PK. «Fijar» aplica ese ancho a todo el tramo; para volver al ancho tramo a tramo, elige otra opción en «Anchura de cálculo». En el mapa, la superficie está dibujada con su ancho real.</p>`
+      : `<p class="muted" style="font-size:12px">${sec === undefined ? '<span class="spin"></span> Cargando las secciones…' : 'No hay secciones con anchos medidos en este tramo.'}</p>`}</div>
     <div class="sec"><h4>Inventario del tramo</h4>${bar(r.anch, 'anch')}${bar(r.pav, 'pav')}</div>
     <div class="sec"><h4>Partidas</h4>
       <div class="md-wrap"><table class="md-t"><thead><tr><th></th><th>Código</th><th>Descripción</th><th>Medición</th><th>Precio</th><th>Importe</th></tr></thead><tbody>
@@ -832,7 +947,7 @@ function renderMedicion(zoom) {
         return `<tr class="${x.on ? '' : 'off'}"><td><input type="checkbox" data-on="${i}" ${x.on ? 'checked' : ''}></td><td title="${esc(nf.l)}">${esc(x.own ? '—' : x.c)}${x.added ? `<br><a href="#" class="md-del" data-del="${i}" title="Quitar">quitar</a>` : ''}</td>
           <td><span title="${esc(nf.l)}">${esc(niceD(nf.d))}</span>${pars}${mode}</td>
           <td class="n">${row ? fmtN(row.med, ['t', 'm³'].includes(nf.u) ? 2 : 0) + ' ' + esc(nf.u) : ''}</td>
-          <td class="n">${x.pctPem ? '—' : `<input class="mini n${x.pOver != null ? ' over' : ''}" data-p="${i}" value="${String(pr).replace('.', ',')}" title="${x.pOver != null ? 'Precio modificado (OC: ' + fmtN(nf.p, 2) + ' €)' : 'Precio OC 4/2023' + (COEF !== 1 ? ' × ' + COEF : '')}">`}</td>
+          <td class="n">${x.pctPem ? '—' : `<input class="mini n${x.pOver != null ? ' over' : ''}" data-p="${i}" value="${String(pr).replace('.', ',')}" title="${x.pOver != null ? 'Precio modificado (OC: ' + fmtN(nf.p, 2) + ' €)' : 'Precio ' + OCREF.n + (COEF !== 1 ? ' × ' + COEF : '')}">`}</td>
           <td class="n">${row ? fmtN(row.med * row.p, 2) : ''}</td></tr>`; }).join('')}
       </tbody><tfoot>
         <tr><td colspan="5">Presupuesto de ejecución material (PEM)</td><td class="n"><b>${fmtN(r.pem, 2)} €</b></td></tr>
@@ -841,13 +956,13 @@ function renderMedicion(zoom) {
         <tr class="tot"><td colspan="5">Presupuesto base de licitación</td><td class="n">${fmtN(tot + iva, 2)} €</td></tr>
       </tfoot></table></div>
       ${r.mbc ? `<p class="lg-note">Mezcla bituminosa total: ${fmtN(r.mbc, 2)} t (base para betún y polvo mineral).</p>` : ''}
-      <div class="md-add"><input id="md-q" placeholder="Añadir partida de la OC 4/2023: busca por código o texto (p. ej. «barrera», «542.0020», «cuneta»)" autocomplete="off"><div id="md-res"></div></div>
-      <p class="lg-note">Precios de la <b>Orden Circular 4/2023</b> (Base de precios de apoyo de la DGC, julio de 2023; incluyen el 6 % de costes indirectos).
+      <div class="md-add"><input id="md-q" placeholder="Añadir partida de la ${OCREF.n}: busca por código o texto (p. ej. «barrera», «542.0020», «cuneta»)" autocomplete="off"><div id="md-res"></div></div>
+      <p class="lg-note">${OCREF.aviso ? `<span class="md-warn">${esc(OCREF.aviso)}</span><br>` : ''}Precios de la <b>${OCREF.full}</b> (Base de precios de la DGC, ${OCREF.fecha}; incluyen el 6 % de costes indirectos).
         Coeficiente de actualización: <input class="mini" id="md-coef" value="${String(COEF).replace('.', ',')}">.
         Los precios y parámetros se pueden editar y se recuerdan en este navegador. <a href="#" id="md-reset">Restaurar catálogo</a></p></div>
     <div class="actions"><button class="btn primary" id="md-bc3">Exportar BC3 (Presto)</button><button class="btn" id="md-csv">Excel (CSV)</button><button class="btn" id="md-print">Imprimir</button></div>`, true);
   const re = () => { LS.set('dph-cat-oc', CAT); renderMedicion(); };
-  $('#md-mat').onchange = e => { medState.mat = e.target.value; medState.a = 0; medState.b = roadEnd(e.target.value); renderMedicion(true); };
+  $('#md-mat').onchange = e => { medState.mat = e.target.value; medState.a = 0; medState.b = roadEnd(e.target.value); medState.spk = null; renderMedicion(true); };
   ['md-a', 'md-b'].forEach(id => $('#' + id).onchange = () => {
     const a = parsePK($('#md-a').value), b = parsePK($('#md-b').value), e = roadEnd(medState.mat);
     if (isNaN(a) || isNaN(b) || b <= a) return toast('Rango de PK no válido');
@@ -868,6 +983,9 @@ function renderMedicion(zoom) {
     });
   };
   document.querySelectorAll('input[name=md-w]').forEach(r => (r.onchange = e => { medState.wmode = e.target.value; LS.set('dph-wmode', e.target.value); renderMedicion(); }));
+  document.querySelectorAll('[data-usew]').forEach(bt => (bt.onclick = () => { medState.wmode = 'fix'; medState.wfix = +bt.dataset.usew; LS.set('dph-wmode', 'fix'); LS.set('dph-wfix', medState.wfix); renderMedicion(); toast(`Ancho fijo de ${fmtN(medState.wfix, 2)} m en todo el tramo`); }));
+  const pl = $('#md-planta rect[data-iw]');
+  if (pl) pl.onclick = e => { const bb = pl.getBoundingClientRect(); medState.spk = st.a + (e.clientX - bb.left) / bb.width * (st.b - st.a); renderMedicion(); };
   document.querySelectorAll('[data-w]').forEach(i => (i.onchange = e => { WIDTHS[e.target.dataset.w] = +e.target.value.replace(',', '.') || 6; LS.set('dph-widths', WIDTHS); renderMedicion(); }));
   $('#md-wfix').onchange = e => { medState.wfix = +e.target.value.replace(',', '.') || 6; LS.set('dph-wfix', medState.wfix); renderMedicion(); };
   document.querySelectorAll('[data-on]').forEach(c => (c.onchange = e => { CAT[+e.target.dataset.on].on = e.target.checked; re(); }));
@@ -887,7 +1005,7 @@ function renderMedicion(zoom) {
     if (!OC || q.length < 2) { box.innerHTML = ''; return; }
     const words = q.split(/\s+/), sc = x => { const d = nrm(x.c + ' ' + x.d), t = d + ' ' + nrm(x.l); return words.every(w => t.includes(w)) ? (words.every(w => d.includes(w)) ? 2 : 1) : 0; };
     const hits = OC.items.map(x => [sc(x), x]).filter(h => h[0]).sort((h1, h2) => h2[0] - h1[0]).slice(0, 12).map(h => h[1]);
-    box.innerHTML = hits.length ? hits.map(x => `<button type="button" data-add="${esc(x.c)}"><b>${esc(x.c)}</b> <span>${esc(niceD(x.d))}</span><em>${fmtN(x.p, 2)} €/${esc(x.u)}</em></button>`).join('') : '<p class="muted">Sin resultados en la OC 4/2023</p>';
+    box.innerHTML = hits.length ? hits.map(x => `<button type="button" data-add="${esc(x.c)}"><b>${esc(x.c)}</b> <span>${esc(niceD(x.d))}</span><em>${fmtN(x.p, 2)} €/${esc(x.u)}</em></button>`).join('') : `<p class="muted">Sin resultados en la ${OCREF.n}</p>`;
     box.querySelectorAll('[data-add]').forEach(bt => (bt.onclick = () => {
       const it = OCMAP.get(bt.dataset.add), u = it.u;
       const q0 = u === 'm²cm' ? 'S*esp' : u === 'm²' ? 'S' : u === 'm' ? 'L' : 'man';
@@ -904,7 +1022,7 @@ function exportCSV(r) {
   const st = medState, rows = [['Código', 'Ud', 'Descripción', 'Medición', 'Precio (€)', 'Importe (€)']];
   r.rows.forEach(x => rows.push([x.c, x.u, x.d, nES(x.med, 3), nES(x.p), nES(x.med * x.p)]));
   rows.push([], ['', '', 'PEM', '', '', nES(r.pem)], ['', '', `GG ${GG} % + BI ${BI} %`, '', '', nES(r.gg + r.bi)], ['', '', `IVA ${IVA} %`, '', '', nES((r.pem + r.gg + r.bi) * IVA / 100)]);
-  rows.unshift([`Medición ${st.mat} PK ${fmtPK(st.a)} a ${fmtPK(st.b)} · L = ${r.Lm} m · S = ${Math.round(r.S)} m²`], [`Precios: Base de precios de apoyo DGC, OC 4/2023${COEF !== 1 ? ' × ' + nES(COEF, 3) : ''}`], []);
+  rows.unshift([`Medición ${st.mat} PK ${fmtPK(st.a)} a ${fmtPK(st.b)} · L = ${r.Lm} m · S = ${Math.round(r.S)} m²`], [`Precios: Base de precios DGC, ${OCREF.n}${COEF !== 1 ? ' × ' + nES(COEF, 3) : ''}`], []);
   download(`medicion_${st.mat}_${fmtPK(st.a)}-${fmtPK(st.b)}.csv`.replace(/\+/g, '_'), '﻿' + rows.map(x => x.map(v => /[;"\n]/.test(v) ? `"${String(v).replace(/"/g, '""')}"` : v).join(';')).join('\r\n'), 'text/csv;charset=utf-8');
 }
 /** FIEBDC-3 (BC3) básico: un capítulo con sus partidas, precios y líneas de medición. */
@@ -918,7 +1036,7 @@ function exportBC3(r) {
     `~D|${cap}|${r.rows.map(x => `${clean(x.c)}\\1\\${x.med.toFixed(3)}\\`).join('')}|`];
   r.rows.forEach(x => {
     L1.push(`~C|${clean(x.c)}|${clean(x.u)}|${clean(x.d)}|${x.p.toFixed(2)}|${date}|0|`);
-    if (x.l) L1.push(`~T|${clean(x.c)}|${clean(x.l + (x.own ? '' : ' (Base de precios de apoyo DGC, OC 4/2023)'))}|`);
+    if (x.l) L1.push(`~T|${clean(x.c)}|${clean(x.l + (x.own ? '' : ` (Base de precios DGC, ${OCREF.n})`))}|`);
     L1.push(`~M|${cap}\\${clean(x.c)}|1\\1\\|${x.med.toFixed(3)}|\\${clean(`${st.mat} PK ${fmtPK(st.a)}-${fmtPK(st.b)}`)}\\1\\${x.med.toFixed(3)}\\\\\\|`);
   });
   // ANSI (Windows-1252): los caracteres españoles están en Latin-1
@@ -930,11 +1048,13 @@ function printMedicion(r) {
   const st = medState, tot = r.pem + r.gg + r.bi, iva = tot * IVA / 100;
   const html = `<div class="doc"><div class="doc-h"><img src="img/escudo.png" alt=""><div><b>Diputación Provincial de Huelva</b><br>Medición y presupuesto orientativo</div><div class="doc-d">${today()}</div></div>
     <h1>${esc(st.mat)} · ${esc(roadInfo(st.mat).den || '')}</h1><p>PK ${fmtPK(st.a)} a ${fmtPK(st.b)} · longitud ${fmtN(r.Lm)} m · superficie ${fmtN(r.S)} m² · anchura media ${fmtN(r.wm, 2)} m</p>
+    <div class="doc-pl">${plantaSvg(st, r.runs, r.cards)}<p class="doc-n">Superficie a la que se aplica el presupuesto (azul: ${st.wmode === 'fix' ? 'ancho fijo de ' + fmtN(st.wfix, 2) + ' m' : 'ancho tramo a tramo'}; gris: según inventario). Naranja: borde del asfalto. Verde: línea de borde de calzada.</p></div>
+    ${r.cards.length ? `<div class="doc-secs">${r.cards.map(c => `<div><b>${c.n} · ${esc(c.l)}</b> · PK ${fmtPK(c.q.pk)}${medSecSvg(c.q, c.w)}</div>`).join('')}</div>` : ''}
     <table><thead><tr><th>Código</th><th>Ud</th><th>Descripción</th><th>Medición</th><th>Precio</th><th>Importe</th></tr></thead><tbody>
     ${r.rows.map(x => `<tr><td>${esc(x.c)}</td><td>${esc(x.u)}</td><td>${esc(niceD(x.d))}</td><td class="n">${fmtN(x.med, 2)}</td><td class="n">${fmtN(x.p, 2)}</td><td class="n">${fmtN(x.med * x.p, 2)}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td colspan="5">PEM</td><td class="n">${fmtN(r.pem, 2)} €</td></tr><tr><td colspan="5">GG ${GG} % + BI ${BI} %</td><td class="n">${fmtN(r.gg + r.bi, 2)} €</td></tr>
     <tr><td colspan="5">IVA ${IVA} %</td><td class="n">${fmtN(iva, 2)} €</td></tr><tr><td colspan="5"><b>Presupuesto base de licitación</b></td><td class="n"><b>${fmtN(tot + iva, 2)} €</b></td></tr></tfoot></table>
-    <p class="doc-n">Medición calculada sobre el eje y el inventario de la red provincial${r.pn ? `; superficie con el ancho de asfalto medido sobre la ortofoto PNOA en el ${fmtN(r.pn.pct, 0)} % del tramo` : ''}. Presupuesto orientativo. Precios de la Base de precios de apoyo de la DGC (Orden Circular 4/2023, julio de 2023)${COEF !== 1 ? `, actualizados con un coeficiente ${fmtN(COEF, 3)}` : ''}${r.rows.some(x => x.pOver != null) ? '; algunos precios modificados por el usuario' : ''}.</p></div>`;
+    <p class="doc-n">Medición calculada sobre el eje y el inventario de la red provincial${r.pn ? `; superficie con el ancho de ${st.wmode === 'cal' ? 'calzada' : 'asfalto'} medido sobre la ortofoto PNOA en el ${fmtN(r.pn.pct, 0)} % del tramo` : ''}. Presupuesto orientativo. Precios de la Base de precios de la DGC (${OCREF.full}, ${OCREF.fecha}${OCREF.aviso ? '; orden derogada por la OC 4/2026' : ''})${COEF !== 1 ? `, actualizados con un coeficiente ${fmtN(COEF, 3)}` : ''}${r.rows.some(x => x.pOver != null) ? '; algunos precios modificados por el usuario' : ''}.</p></div>`;
   printPages([html], 'A4', `Medición ${st.mat}`, true);
 }
 
@@ -1010,7 +1130,7 @@ function secBlock(q, fuente, tipo) {
   const m = v => (v == null ? '—' : fmtN(v, 2) + ' m');
   const tal = v => v ? (v[0] > 0 ? 'desmonte ' : 'terraplén ') + (v[1] ? '≈ ' + fmtT(v[1]) + ', ' : '') + 'h ≈ ' + fmtN(Math.abs(v[0]), 1) + ' m' : '—';
   return `${secSvg(q)}
-    <dl class="kv"><dt>Tipo</dt><dd>${esc(q.tipo || '—')}</dd><dt>Calzada / asfalto</dt><dd>${m(q.cal)} / ${m(q.asf)}</dd>
+    <dl class="kv"><dt>Tipo</dt><dd>${esc(q.tipo || '—')}</dd><dt>Calzada / asfalto</dt><dd>${m(q.cal)} / ${m(q.asf)}${q.du ? ' <span class="warn-t">(dudoso, revisar)</span>' : ''}</dd>
       ${q.pi != null || q.pd != null ? `<dt>Pendiente transversal</dt><dd>izq. ${fmtP(q.pi)} · dcha. ${fmtP(q.pd)}</dd>` : ''}
       ${q.bi != null || q.bd != null ? `<dt>Berma o arcén</dt><dd>izq. ${m(q.bi)} · dcha. ${m(q.bd)}</dd>` : ''}
       ${q.ci || q.cd ? `<dt>Cuneta</dt><dd>izq. ${q.ci ? fmtN(q.ci[0], 1) + ' × ' + fmtN(q.ci[1], 2) + ' m' : '—'} · dcha. ${q.cd ? fmtN(q.cd[0], 1) + ' × ' + fmtN(q.cd[1], 2) + ' m' : '—'}</dd>` : ''}
@@ -1085,7 +1205,8 @@ function renderAnchos(zoom) {
       <p class="muted" style="font-size:12px;margin:4px 0 0">Pulsa en el gráfico para ir a ese PK. Calzada: ${m(sm.cmin)} a ${m(sm.cmax)} · asfalto: ${m(sm.amin)} a ${m(sm.amax)}.</p></div>
     <div class="sec"><h4>En el PK ${fmtPK(st.pk)}</h4><dl class="kv">
       <dt>Calzada</dt><dd>${t ? m(t[2]) + estTxt(t, 0, det) : '—'}</dd><dt>Asfalto</dt><dd>${t ? m(t[3]) + estTxt(t, 1, det) : '—'}${t ? ` <span class="muted">· tramo ${fmtPK(t[0])} – ${fmtPK(t[1])}</span>` : ''}</dd>
-      ${t && t[4] && (t[2] == null || t[3] == null) ? `<dt>Observación</dt><dd>${esc(det.obs[t[4]] || '')}</dd>` : ''}</dl></div>`
+      ${t && t[6] ? '<dt>Aviso</dt><dd class="warn-t">Ancho dudoso, revisar: el asfalto supera a la calzada en más de 3 m</dd>' : ''}
+      ${t && t[4] && (t[2] == null || t[3] == null) ? `<dt>Observación</dt><dd>${esc(det.obs[t[4]] || '')}</dd>` : ''}</dl><p class="wnote"><b>Calzada</b>: entre las líneas blancas de borde. <b>Asfalto</b>: todo el pavimento, incluido lo que queda por fuera de las líneas; por eso es igual o mayor.</p></div>`
     : '<div class="sec"><p class="muted">Todavía no hay anchos medidos para esta carretera.</p></div>'}
     <div class="sec"><h4>Sección transversal${q ? ' · PK ' + fmtPK(q.pk) : ''}</h4>
       ${q ? `<div id="an-secbox">${secBlock(q, q.src === 'mdt' ? 'Terreno: en esta sección no hay suficientes puntos LiDAR de suelo (arbolado denso, puente u obra); se usa el MDT05 del IGN mientras se consulta el MDT02.' : sec.fuente, tipo)}</div>
@@ -1101,7 +1222,7 @@ function renderAnchos(zoom) {
   if (q) liveMdt02(q, tipo);
   $('#an-csv').onclick = () => {
     const rows = [['PK inicio', 'PK fin', 'Calzada entre líneas (m)', 'Asfalto total (m)', 'Observación'].join(';')]
-      .concat(r.map(t => [fmtPK(t[0]), fmtPK(t[1]), t[2] == null ? '' : fmt2(t[2]), t[3] == null ? '' : fmt2(t[3]), (t[2] == null || t[3] == null) && t[4] ? det.obs[t[4]] : ''].join(';')));
+      .concat(r.map(t => [fmtPK(t[0]), fmtPK(t[1]), t[2] == null ? '' : fmt2(t[2]), t[3] == null ? '' : fmt2(t[3]), t[6] ? 'dudoso: el asfalto supera a la calzada en más de 3 m' : (t[2] == null || t[3] == null) && t[4] ? det.obs[t[4]] : ''].join(';')));
     if (sec) rows.push('', ['PK sección', 'Tipo', 'Calzada (m)', 'Asfalto (m)', 'Pte. izq. (%)', 'Pte. dcha. (%)', 'Berma izq. (m)', 'Berma dcha. (m)', 'Talud izq.', 'Talud dcha.'].join(';'),
       ...sec.s.map(x => [fmtPK(x.pk), x.tipo || '', x.cal == null ? '' : fmt2(x.cal), x.asf == null ? '' : fmt2(x.asf), x.pi == null ? '' : fmtN(x.pi, 1), x.pd == null ? '' : fmtN(x.pd, 1), x.bi == null ? '' : fmt2(x.bi), x.bd == null ? '' : fmt2(x.bd),
         x.ti ? (x.ti[0] > 0 ? 'D ' : 'T ') + fmtT(x.ti[1]) : '', x.td ? (x.td[0] > 0 ? 'D ' : 'T ') + fmtT(x.td[1]) : ''].join(';')));
@@ -1126,6 +1247,7 @@ function menu() {
       <button class="tool" data-tool="perfil"><b>Perfil longitudinal</b><span>Cotas y pendientes del terreno a lo largo del eje</span></button>
       <button class="tool" data-tool="medicion"><b>Mediciones</b><span>Longitudes, superficies y presupuesto entre dos PK</span></button>
       <button class="tool" data-tool="anchos"><b>Anchos y secciones</b><span>Calzada y asfalto medidos en la ortofoto PNOA y secciones transversales del LiDAR</span></button>
+      <button class="tool" data-tool="perfil-libre"><b>Perfil libre (nube de puntos)</b><span>Cualquier alineación, con tu LAS/LAZ o XYZ, el LiDAR incluido o los MDT del IGN. Exporta CSV y DXF</span></button>
     </div>`);
 }
 $('#b-tools').onclick = menu;
@@ -1134,11 +1256,12 @@ document.addEventListener('click', e => {
   const t = b.dataset.tool, mat = b.dataset.mat, pk = b.dataset.pk ? +b.dataset.pk : NaN;
   if (t === 'planos') openPlanos(mat);
   else if (t === 'perfil') openProfile(mat);
+  else if (t === 'perfil-libre') window.DPH_PERFILES && window.DPH_PERFILES.open(mat, isNaN(pk) ? null : pk);
   else if (t === 'anchos') openAnchos(mat, isNaN(pk) ? 0 : pk);
   else if (t === 'medicion') openMedicion(mat, isNaN(pk) ? undefined : Math.max(0, pk - 500), isNaN(pk) ? undefined : pk + 500);
 });
 // limpiar capas de herramientas al cerrar el panel
 $('#panel-close').addEventListener('click', () => { frameLayer.clearLayers(); medLayer.clearLayers(); if (pickCb) pickEnd(); });
 
-window.DPH_TOOLS = { openPlanos, openProfile, openMedicion, openAnchos, loadSecciones, pnoaSurface, computeSheets, profileData, profileStats, axisParts, axisPoint, nearest, breakdown, segAt, mats, roadEnd, roadInfo, segs, parsePK };
+window.DPH_TOOLS = { pick, pickEnd, matOptions, download, niceStep, elevationsIGN, mdt02Z, medLayer, clearTools, isPicking: () => !!pickCb, openPlanos, openProfile, openMedicion, openAnchos, loadSecciones, pnoaSurface, computeSheets, profileData, profileStats, axisParts, axisPoint, nearest, breakdown, segAt, mats, roadEnd, roadInfo, segs, parsePK };
 })();

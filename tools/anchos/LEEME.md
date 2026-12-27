@@ -10,4 +10,6 @@ Las rutas de trabajo están al principio de cada script (`/tmp/ancho`, `/tmp/lid
    - `mdt_sec.py MAT salida.json`: provisional, con el MDT05 del IGN (`api-coverages.idee.es`). Da desmonte/terraplén y taludes aproximados.
    - `secciones.py MAT carpeta_laz salida.json`: con la nube de puntos PNOA-LiDAR (hojas LAZ de 2x2 km del CNIG, clase 2 suelo). Da además pendiente transversal, bermas y cunetas. Sustituye al anterior cuando se tengan las hojas.
 
+4. `corregir.py v2/data`: control de coherencia final entre calzada y asfalto (se puede repetir). Actualiza anchos, secciones y tramos del mapa.
+
 Todo es medición automática: valores orientativos, con su confianza y el motivo cuando no se puede medir.

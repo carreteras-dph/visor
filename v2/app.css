@@ -415,6 +415,19 @@ body.prof-open #legend { display: none; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
 
+/* ---------- superficie del presupuesto y perfiles ---------- */
+.md-cards { display: flex; gap: 8px; overflow-x: auto; margin-top: 10px; padding-bottom: 4px; }
+.md-card { flex: 0 0 238px; border: 1px solid var(--line); border-radius: 10px; padding: 8px; font-size: 13px; }
+.md-card small { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+.md-use { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; } .md-use .btn { font-size: 12px; padding: 5px 8px; height: auto; }
+.md-warn, .warn-t { color: #b35900; } .md-warn { font-size: 12.5px; margin: 6px 0; }
+.wnote { font-size: 12px; color: var(--muted); margin: 6px 0 0; }
+.med-n { position: absolute; transform: translate(-50%, -50%); width: 20px; height: 20px; border-radius: 50%; background: #d6336c; color: #fff; border: 2px solid #fff; font: 700 11px/20px system-ui, sans-serif; text-align: center; }
+.doc-pl svg { width: 100%; } .doc-secs { display: flex; gap: 4mm; margin-top: 2mm; font-size: 8.5pt; } .doc-secs > div { flex: 1; max-width: 60mm; }
+.pl-file { display: block; border: 1.5px dashed #9ab; border-radius: 10px; padding: 12px; text-align: center; font-size: 13px; cursor: pointer; background: var(--soft); }
+.pl-file input { display: none; } .pl-bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 8px; } .pl-bar i { display: block; height: 100%; background: #1f6feb; width: 0; }
+.ed-form textarea { width: 100%; min-height: 64px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: 12.5px ui-monospace, monospace; box-sizing: border-box; }
+
 /* ---------- asistente de IA ---------- */
 .ai-top { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 14px 0 11px; border-radius: 20px;
   border: 1px solid #c5dbfb; background: #eef5ff; color: #1864ab; font: 600 14px/1 inherit; font-family: inherit; cursor: pointer; }

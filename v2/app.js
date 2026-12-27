@@ -901,7 +901,8 @@ async function showRoad(mat, ll, feat, limFeat, pkFix) {
       <button class="btn" data-tool="planos" data-mat="${esc(mat)}">Serie de planos</button>
       <button class="btn" data-tool="perfil" data-mat="${esc(mat)}">Perfil longitudinal</button>
       <button class="btn" data-tool="medicion" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Medición</button>
-      <button class="btn" data-tool="anchos" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Anchos y secciones</button></div></div>`);
+      <button class="btn" data-tool="anchos" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Anchos y secciones</button>
+      <button class="btn" data-tool="perfil-libre" data-mat="${esc(mat)}" data-pk="${pk == null ? '' : Math.round(pk)}">Perfil libre</button></div></div>`);
   const [pav, anc, tra, lim, afo, amd] = await Promise.all(['pavimento', 'anchura', 'trafico', 'limitaciones', 'aforos', 'anchos_pnoa_det'].map(n => load(n).catch(() => null)));
   if (!document.getElementById('here')) return;
   const sp = segAt(pav, mat, pk), sa = segAt(anc, mat, pk), stf = segAt(tra, mat, pk);
@@ -941,7 +942,8 @@ function anchoHere(amd, mat, pk) {
   const mk = (v, f) => (v == null ? '<span class="muted">sin medida</span>' : fmtN(v, 2) + ' m' + (f && f !== '-' ? ` <span class="muted">(estimado${f === 'i' ? ' entre tramos medidos' : ', valor típico de la carretera'})</span>` : ''));
   const obs = t && t[4] && (t[2] == null || t[3] == null) ? `<br><span class="muted">${esc(amd.obs[t[4]] || '')}</span>` : '';
   return `<dt>Calzada medida</dt><dd>${t ? mk(t[2], e[0]) : '<span class="muted">sin dato</span>'} <span class="muted">· entre líneas de borde</span></dd>
-    <dt>Asfalto medido</dt><dd>${t ? mk(t[3], e[1]) : '<span class="muted">sin dato</span>'}${t ? ` <span class="muted">· tramo ${fmtPK(t[0])} – ${fmtPK(t[1])} · PNOA</span>` : ''}${obs}</dd>`;
+    <dt>Asfalto medido</dt><dd>${t ? mk(t[3], e[1]) : '<span class="muted">sin dato</span>'}${t ? ` <span class="muted">· tramo ${fmtPK(t[0])} – ${fmtPK(t[1])} · PNOA</span>` : ''}${obs}${t && t[6] ? '<br><span class="warn-t">Ancho dudoso, revisar: supera a la calzada en más de 3 m</span>' : ''}</dd>
+    <dd class="wnote" style="grid-column:1/-1"><b>Calzada</b>: entre las líneas blancas de borde. <b>Asfalto</b>: todo el pavimento, incluido lo que queda por fuera de las líneas.</dd>`;
 }
 function nearestPK(mat, ll) {
   if (!DATA.ppkk) return null;

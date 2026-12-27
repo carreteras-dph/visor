@@ -85,7 +85,7 @@ const findMuni = name => { const n = norm(name); const all = DATA.municipios.fea
 function anchoPK(mat, m) {
   const r = DATA.anchos_pnoa_det && DATA.anchos_pnoa_det.r[mat]; if (!r) return {};
   const t = r.find(q => m >= q[0] - 0.5 && m <= q[1] + 0.5); if (!t) return {};
-  return { calzada_medida_m: t[2], asfalto_medido_m: t[3], tramo_medido: `${fmtPK(t[0])}–${fmtPK(t[1])}` };
+  return { calzada_medida_m: t[2], asfalto_medido_m: t[3], tramo_medido: `${fmtPK(t[0])}–${fmtPK(t[1])}`, ...(t[6] ? { aviso: 'ancho dudoso: el asfalto supera a la calzada en más de 3 m' } : {}) };
 }
 function anchoResumen(mat) {
   const r = DATA.anchos_pnoa_det && DATA.anchos_pnoa_det.r[mat]; if (!r || !r.length) return null;
